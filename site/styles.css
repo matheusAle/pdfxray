@@ -362,7 +362,7 @@ kbd {
   background-size: 32px 32px; mask-image: linear-gradient(#000, transparent 80%);
 }
 .source-card > * { position: relative; }
-.source-card > p:not(.eyebrow):not(.fine):not(.dl-meta) { color: var(--text-2); font-size: 17px; max-width: 520px; }
+.source-card > p:not(.eyebrow):not(.fine):not(.dl-meta):not(.alt-arch):not(.os-note) { color: var(--text-2); font-size: 17px; max-width: 520px; }
 .snippet { margin: 4px 0; padding: 16px 20px; border-radius: 12px; background: #07090B; border: 1px solid var(--hair); text-align: left; font-size: 13.5px; line-height: 1.8; color: var(--text); }
 .snippet .p { color: var(--accent); user-select: none; }
 .fine { font-size: 13px; color: var(--text-3); max-width: 560px; }
@@ -390,6 +390,28 @@ kbd {
 .path-note { display: grid; gap: 10px; max-width: 860px; margin-top: 28px; }
 .path-note > p:first-child { margin: 0; font-size: 15px; color: var(--text-2); }
 .foot-links { display: flex; gap: 18px; }
+
+/* Download for the visitor's system: main.js shows the [data-os-only] blocks of the visitor's
+   OS (macOS is the default without JS) and marks their card in "Supported systems". */
+[data-os-only][hidden], .mine[hidden] { display: none !important; }
+.source-card > .alt-arch { margin: -12px 0 0; font-size: 13px; }
+.alt-arch a { color: var(--accent); }
+.source-card > .os-note { margin: 0; padding: 10px 16px; border-radius: 10px; font-size: 14px; color: var(--text); background: #FBBF2414; border: 1px solid #FBBF2440; }
+.source-card > p:not(.fine) code { font-size: 15px; color: var(--text); }
+.systems { width: 100%; display: grid; gap: 12px; margin-top: 6px; }
+.systems-h { margin: 0; font: 500 12px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--text-2); }
+.systems ul { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; text-align: left; }
+.sys { display: grid; gap: 8px; align-content: start; padding: 20px; border-radius: 14px; background: #FFFFFF06; border: 1px solid var(--hair); }
+.sys.is-mine { background: #3DD6F514; border-color: #3DD6F566; }
+.sys p { margin: 0; }
+.sys-name { display: flex; align-items: center; gap: 10px; font-size: 17px; font-weight: 600; color: var(--text); }
+.mine { padding: 3px 8px; border-radius: 6px; background: var(--accent-dim); font: 500 10px/1.2 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--accent); }
+.sys-spec { font: 12px/1.7 var(--mono); color: var(--text-2); }
+.sys a { font-size: 14px; font-weight: 600; color: var(--accent); }
+.sys-links { display: flex; gap: 18px; }
+@media (max-width: 640px) {
+  .systems ul { grid-template-columns: minmax(0, 1fr); }
+}
 .foot-links a { color: var(--text-2); transition: color .2s; }
 .foot-links a:hover { color: var(--text); }
 

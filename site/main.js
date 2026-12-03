@@ -7,6 +7,57 @@
   const fallback = !supported || reduce;
   if (fallback) root.classList.add('no-sda');
 
+  // Download for the visitor's system. The page ships the macOS version (it works without JS);
+  // on Linux every download link, label, facts line and install step switches to the archive
+  // for this machine's architecture, and Windows gets an honest note. "Supported systems" marks
+  // the visitor's card either way.
+  const DL = 'https://dl.pdfxray.app/latest/';
+  const agent = navigator.userAgent;
+  const platform = navigator.userAgentData?.platform || navigator.platform || '';
+  // "macOS", "Windows", "Linux" from userAgentData; "MacIntel", "Win32", "Linux x86_64" otherwise.
+  // An iPad says MacIntel, but has a touch screen; 32-bit ARM Linux has no build. With no
+  // platform at all, nothing changes.
+  const os = /Android|iPhone|iPad|iPod|CrOS/.test(agent) || !platform ? 'mobile'
+    : /mac/i.test(platform) ? (navigator.maxTouchPoints > 1 ? 'mobile' : 'mac')
+    : /linux/i.test(platform) && !/armv[67]/i.test(`${agent} ${platform}`) ? 'linux'
+    : 'other';
+  const showOs = (shown, arch) => {
+    root.dataset.os = shown;
+    // Windows and the rest keep the macOS blocks, plus the note that says so.
+    const blocks = shown === 'linux' ? ['linux'] : shown === 'other' ? ['mac', 'other'] : ['mac'];
+    for (const el of document.querySelectorAll('[data-os-only]')) el.hidden = !blocks.includes(el.dataset.osOnly);
+    for (const card of document.querySelectorAll('.sys')) {
+      const mine = card.dataset.sys === shown;
+      card.classList.toggle('is-mine', mine);
+      card.querySelector('.mine').hidden = !mine;
+    }
+    if (shown !== 'linux') return;
+    const other = arch === 'aarch64' ? 'x86_64' : 'aarch64';
+    for (const a of document.querySelectorAll('[data-dl]')) a.href = `${DL}pdfxray-linux-${arch}.tar.gz`;
+    for (const el of document.querySelectorAll('[data-arch]')) el.textContent = arch;
+    for (const a of document.querySelectorAll('[data-dl-other]')) {
+      a.href = `${DL}pdfxray-linux-${other}.tar.gz`;
+      a.textContent = other === 'aarch64' ? 'On ARM? Get the aarch64 archive.' : 'On a PC? Get the x86_64 archive.';
+    }
+    // The hero is generated (build_hero.py): its button and facts line switch here.
+    const hero = document.querySelector('.c-d');
+    const button = hero?.querySelector('.btn-primary');
+    if (button) {
+      button.href = `${DL}pdfxray-linux-${arch}.tar.gz`;
+      button.lastChild.textContent = 'Download for Linux';
+    }
+    const facts = hero?.querySelector('.dl-meta');
+    if (facts) facts.textContent = `Linux · ${arch} · glibc 2.35+ · tar.gz`;
+  };
+  if (os === 'linux') {
+    const armAgent = /aarch64|arm64|armv8/i.test(`${agent} ${platform}`);
+    const hints = navigator.userAgentData?.getHighEntropyValues?.(['architecture']);
+    showOs('linux', armAgent ? 'aarch64' : 'x86_64');
+    hints?.then((h) => { if (h.architecture === 'arm') showOs('linux', 'aarch64'); }, () => {});
+  } else if (os !== 'mobile') {
+    showOs(os);
+  }
+
   // Words of the manifesto, each with its position for a staggered reveal.
   for (const el of document.querySelectorAll('[data-words]')) {
     const words = el.textContent.trim().split(/\s+/);

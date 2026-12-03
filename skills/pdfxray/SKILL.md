@@ -13,8 +13,8 @@ extraction or from how a page looks.
 ## Before you start
 
 Check that the CLI is there: `command -v pdfxray && pdfxray --version`. If it is missing, read
-[references/install.md](references/install.md). It runs on Apple Silicon Macs only. Ask the
-user before you install anything.
+[references/install.md](references/install.md). It runs on Apple Silicon Macs (macOS 11 or later)
+and on Linux (x86_64 or aarch64, glibc 2.35 or later). Ask the user before you install anything.
 
 `diff`, and `render`'s annotation and comparison flags (`--tags`, `--labels`, `--artifacts`,
 `--nesting`, `--reading-order`, `--against`, `--reference`, `--mode`), need pdfxray 0.4 or

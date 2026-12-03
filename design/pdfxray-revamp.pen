@@ -1,5 +1,5 @@
 {
-  "version": "2.22",
+  "version": "2.25",
   "children": [
     {
       "type": "frame",
@@ -84785,7 +84785,8 @@
                               "fill": "#A2AAB6",
                               "content": "By number",
                               "fontFamily": "$font-ui",
-                              "fontSize": 12
+                              "fontSize": 12,
+                              "fontWeight": "normal"
                             }
                           ]
                         }
@@ -89740,7 +89741,8 @@
                           "fill": "#A2AAB6",
                           "content": "Overlay",
                           "fontFamily": "$font-ui",
-                          "fontSize": 12
+                          "fontSize": 12,
+                          "fontWeight": "normal"
                         }
                       ]
                     },
@@ -89759,7 +89761,8 @@
                           "fill": "#A2AAB6",
                           "content": "Mask",
                           "fontFamily": "$font-ui",
-                          "fontSize": 12
+                          "fontSize": 12,
+                          "fontWeight": "normal"
                         }
                       ]
                     }
@@ -93330,6 +93333,1514 @@
                   "fontFamily": "$font-ui",
                   "fontSize": 12.5,
                   "fontWeight": "normal"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "frame",
+      "id": "gZsG1",
+      "x": 0,
+      "y": 31461,
+      "name": "6.8 Download for every system",
+      "width": 2860,
+      "fill": "#0A0C0F",
+      "layout": "vertical",
+      "gap": 40,
+      "padding": 80,
+      "children": [
+        {
+          "type": "text",
+          "id": "pGHWY",
+          "name": "Title",
+          "fill": "#E7EAEE",
+          "content": "6.8 Download for every system",
+          "fontFamily": "Inter",
+          "fontSize": 28,
+          "fontWeight": "700"
+        },
+        {
+          "type": "text",
+          "id": "IlliK",
+          "name": "Note",
+          "fill": "#A2AAB6",
+          "textGrowth": "fixed-width",
+          "width": 1500,
+          "content": "The page ships the macOS version (works without JS); main.js swaps links, labels, facts and steps for the visitor's system. Linux picks aarch64 when the browser reports ARM, else x86_64, and always offers the other. The visitor's card says “Your system”. Windows, other desktops and 32-bit ARM Linux keep the macOS version with a note; phones and tablets (an iPad reports MacIntel) are left as shipped.",
+          "lineHeight": 1.5,
+          "fontFamily": "Inter",
+          "fontSize": 15,
+          "fontWeight": "normal"
+        },
+        {
+          "type": "frame",
+          "id": "gKxef",
+          "name": "Variants",
+          "gap": 40,
+          "children": [
+            {
+              "type": "frame",
+              "id": "xYNII",
+              "name": "macOS visitor",
+              "width": 860,
+              "layout": "vertical",
+              "gap": 14,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "lAK0a",
+                  "name": "Label",
+                  "fill": "#3DD6F5",
+                  "content": "MACOS VISITOR",
+                  "fontFamily": "JetBrains Mono",
+                  "fontSize": 12,
+                  "fontWeight": "normal",
+                  "letterSpacing": 1.5
+                },
+                {
+                  "type": "frame",
+                  "id": "xkh68",
+                  "name": "Download card",
+                  "width": 860,
+                  "fill": "#0E1115",
+                  "cornerRadius": 24,
+                  "stroke": "#FFFFFF1F",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 22,
+                  "padding": 56,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "kc2X6",
+                      "name": "App icon",
+                      "width": 96,
+                      "height": 96,
+                      "fill": "#181C21",
+                      "cornerRadius": 22,
+                      "stroke": "#3DD6F566",
+                      "strokeWidth": 1
+                    },
+                    {
+                      "type": "text",
+                      "id": "W62FHz",
+                      "name": "Eyebrow",
+                      "fill": "#A2AAB6",
+                      "content": "FREE · MIT LICENSED · WRITTEN IN RUST",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 12,
+                      "fontWeight": "500",
+                      "letterSpacing": 1.7
+                    },
+                    {
+                      "type": "text",
+                      "id": "GpAtz",
+                      "name": "Headline",
+                      "fill": "#E7EAEE",
+                      "content": "Open the file. See everything.",
+                      "fontFamily": "Inter",
+                      "fontSize": 40,
+                      "fontWeight": "700",
+                      "letterSpacing": -0.8
+                    },
+                    {
+                      "type": "text",
+                      "id": "Vp2P6",
+                      "name": "Lede",
+                      "fill": "#A2AAB6",
+                      "textGrowth": "fixed-width",
+                      "width": 520,
+                      "content": "Signed with a Developer ID and notarized by Apple, so it opens without warnings, and it keeps itself up to date.",
+                      "lineHeight": 1.5,
+                      "textAlign": "center",
+                      "fontFamily": "Inter",
+                      "fontSize": 17,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "B8iSb",
+                      "name": "CTA",
+                      "gap": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "RPQ4e",
+                          "name": "Primary",
+                          "height": 50,
+                          "fill": {
+                            "type": "gradient",
+                            "gradientType": "linear",
+                            "enabled": true,
+                            "rotation": 180,
+                            "size": {
+                              "height": 1
+                            },
+                            "colors": [
+                              {
+                                "color": "#6FE3F9",
+                                "position": 0
+                              },
+                              {
+                                "color": "#2CC6E8",
+                                "position": 1
+                              }
+                            ]
+                          },
+                          "cornerRadius": 12,
+                          "gap": 8,
+                          "padding": [
+                            0,
+                            24
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "IFalw",
+                              "name": "Label",
+                              "fill": "#05212A",
+                              "content": "↓  Download for macOS",
+                              "fontFamily": "Inter",
+                              "fontSize": 16,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "Ysmnv",
+                          "name": "Ghost",
+                          "height": 50,
+                          "fill": "#FFFFFF0A",
+                          "cornerRadius": 12,
+                          "stroke": "#FFFFFF1F",
+                          "strokeWidth": 1,
+                          "padding": [
+                            0,
+                            24
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "DAPVq",
+                              "name": "Label",
+                              "fill": "#E7EAEE",
+                              "content": "View on GitHub",
+                              "fontFamily": "Inter",
+                              "fontSize": 16,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "gV719",
+                      "name": "Facts",
+                      "fill": "#6B7380",
+                      "content": "v0.8.0 · macOS 11+ · Apple Silicon · 19 MB · notarized",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "text",
+                      "id": "ufkTq",
+                      "name": "Systems head",
+                      "fill": "#A2AAB6",
+                      "content": "SUPPORTED SYSTEMS",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 12,
+                      "fontWeight": "normal",
+                      "letterSpacing": 1.5
+                    },
+                    {
+                      "type": "frame",
+                      "id": "US6OF",
+                      "name": "Systems",
+                      "width": "fill_container",
+                      "gap": 16,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "QG4kY",
+                          "name": "macOS",
+                          "width": "fill_container",
+                          "fill": "#3DD6F514",
+                          "cornerRadius": 14,
+                          "stroke": "#3DD6F566",
+                          "strokeWidth": 1,
+                          "layout": "vertical",
+                          "gap": 8,
+                          "padding": 20,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "EMeHU",
+                              "name": "Head",
+                              "width": "fill_container",
+                              "gap": 10,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "CAJ5J",
+                                  "name": "Name",
+                                  "fill": "#E7EAEE",
+                                  "content": "macOS",
+                                  "fontFamily": "Inter",
+                                  "fontSize": 17,
+                                  "fontWeight": "600"
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "cRI18",
+                                  "name": "Your system",
+                                  "fill": "#3DD6F51F",
+                                  "cornerRadius": 6,
+                                  "padding": [
+                                    3,
+                                    8
+                                  ],
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "VIknG",
+                                      "name": "Text",
+                                      "fill": "#3DD6F5",
+                                      "content": "YOUR SYSTEM",
+                                      "fontFamily": "JetBrains Mono",
+                                      "fontSize": 10,
+                                      "fontWeight": "normal",
+                                      "letterSpacing": 1
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "rE4ic",
+                              "name": "Spec",
+                              "fill": "#A2AAB6",
+                              "content": "Apple Silicon · macOS 11 or later",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "cn6Ma",
+                              "name": "Spec",
+                              "fill": "#A2AAB6",
+                              "content": "Notarized · updates itself",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "AOM3c",
+                              "name": "Link",
+                              "fill": "#3DD6F5",
+                              "content": "Download the DMG ↓",
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "d3Zr1e",
+                          "name": "Linux",
+                          "width": "fill_container",
+                          "fill": "#FFFFFF06",
+                          "cornerRadius": 14,
+                          "stroke": "#FFFFFF12",
+                          "strokeWidth": 1,
+                          "layout": "vertical",
+                          "gap": 8,
+                          "padding": 20,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "zMRy9",
+                              "name": "Head",
+                              "width": "fill_container",
+                              "gap": 10,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "HUqfo",
+                                  "name": "Name",
+                                  "fill": "#E7EAEE",
+                                  "content": "Linux",
+                                  "fontFamily": "Inter",
+                                  "fontSize": 17,
+                                  "fontWeight": "600"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "dt4iW",
+                              "name": "Spec",
+                              "fill": "#A2AAB6",
+                              "content": "x86_64 or aarch64 · glibc 2.35+",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "t7gWcO",
+                              "name": "Spec",
+                              "fill": "#A2AAB6",
+                              "content": "Ubuntu 22.04, Debian 12, Fedora 36 or newer",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "Odo6M",
+                              "name": "Link",
+                              "fill": "#3DD6F5",
+                              "content": "x86_64 ↓     aarch64 ↓",
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "ZoTdR",
+                      "name": "Install",
+                      "gap": 26,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "XPwfP",
+                          "name": "Step 1",
+                          "gap": 10,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "rifUS",
+                              "name": "Num",
+                              "width": 22,
+                              "height": 22,
+                              "cornerRadius": 11,
+                              "stroke": "#3DD6F566",
+                              "strokeWidth": 1,
+                              "justifyContent": "center",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "K6L2O",
+                                  "name": "N",
+                                  "fill": "#3DD6F5",
+                                  "content": "1",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 11,
+                                  "fontWeight": "600"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "fKLdi",
+                              "name": "Text",
+                              "fill": "#A2AAB6",
+                              "content": "Open the DMG",
+                              "fontFamily": "Inter",
+                              "fontSize": 14.5,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "Jw5Mt",
+                          "name": "Step 2",
+                          "gap": 10,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "QUFQF",
+                              "name": "Num",
+                              "width": 22,
+                              "height": 22,
+                              "cornerRadius": 11,
+                              "stroke": "#3DD6F566",
+                              "strokeWidth": 1,
+                              "justifyContent": "center",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "U1jc4",
+                                  "name": "N",
+                                  "fill": "#3DD6F5",
+                                  "content": "2",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 11,
+                                  "fontWeight": "600"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "q8kGpc",
+                              "name": "Text",
+                              "fill": "#A2AAB6",
+                              "content": "Drag pdfxray to Applications",
+                              "fontFamily": "Inter",
+                              "fontSize": 14.5,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "AJjoT",
+                          "name": "Step 3",
+                          "gap": 10,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "uTZPx",
+                              "name": "Num",
+                              "width": 22,
+                              "height": 22,
+                              "cornerRadius": 11,
+                              "stroke": "#3DD6F566",
+                              "strokeWidth": 1,
+                              "justifyContent": "center",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "j2FHv3",
+                                  "name": "N",
+                                  "fill": "#3DD6F5",
+                                  "content": "3",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 11,
+                                  "fontWeight": "600"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "TcGtz",
+                              "name": "Text",
+                              "fill": "#A2AAB6",
+                              "content": "Open a PDF",
+                              "fontFamily": "Inter",
+                              "fontSize": 14.5,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "Wk870",
+              "name": "Linux visitor (x86_64)",
+              "width": 860,
+              "layout": "vertical",
+              "gap": 14,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "xLtju",
+                  "name": "Label",
+                  "fill": "#3DD6F5",
+                  "content": "LINUX VISITOR (X86_64)",
+                  "fontFamily": "JetBrains Mono",
+                  "fontSize": 12,
+                  "fontWeight": "normal",
+                  "letterSpacing": 1.5
+                },
+                {
+                  "type": "frame",
+                  "id": "apQXI",
+                  "name": "Download card",
+                  "width": 860,
+                  "fill": "#0E1115",
+                  "cornerRadius": 24,
+                  "stroke": "#FFFFFF1F",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 22,
+                  "padding": 56,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "S8iYqS",
+                      "name": "App icon",
+                      "width": 96,
+                      "height": 96,
+                      "fill": "#181C21",
+                      "cornerRadius": 22,
+                      "stroke": "#3DD6F566",
+                      "strokeWidth": 1
+                    },
+                    {
+                      "type": "text",
+                      "id": "L5Fqt",
+                      "name": "Eyebrow",
+                      "fill": "#A2AAB6",
+                      "content": "FREE · MIT LICENSED · WRITTEN IN RUST",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 12,
+                      "fontWeight": "500",
+                      "letterSpacing": 1.7
+                    },
+                    {
+                      "type": "text",
+                      "id": "QU0Js",
+                      "name": "Headline",
+                      "fill": "#E7EAEE",
+                      "content": "Open the file. See everything.",
+                      "fontFamily": "Inter",
+                      "fontSize": 40,
+                      "fontWeight": "700",
+                      "letterSpacing": -0.8
+                    },
+                    {
+                      "type": "text",
+                      "id": "g7XLv",
+                      "name": "Lede",
+                      "fill": "#A2AAB6",
+                      "textGrowth": "fixed-width",
+                      "width": 520,
+                      "content": "The command line and the app in one archive. Unpack it into ~/.local and pdfxray is in your app menu and under Open With.",
+                      "lineHeight": 1.5,
+                      "textAlign": "center",
+                      "fontFamily": "Inter",
+                      "fontSize": 17,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "dfO5A",
+                      "name": "CTA",
+                      "gap": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "Oqh7L",
+                          "name": "Primary",
+                          "height": 50,
+                          "fill": {
+                            "type": "gradient",
+                            "gradientType": "linear",
+                            "enabled": true,
+                            "rotation": 180,
+                            "size": {
+                              "height": 1
+                            },
+                            "colors": [
+                              {
+                                "color": "#6FE3F9",
+                                "position": 0
+                              },
+                              {
+                                "color": "#2CC6E8",
+                                "position": 1
+                              }
+                            ]
+                          },
+                          "cornerRadius": 12,
+                          "gap": 8,
+                          "padding": [
+                            0,
+                            24
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "ivYOR",
+                              "name": "Label",
+                              "fill": "#05212A",
+                              "content": "↓  Download for Linux",
+                              "fontFamily": "Inter",
+                              "fontSize": 16,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "A0RrA",
+                          "name": "Ghost",
+                          "height": 50,
+                          "fill": "#FFFFFF0A",
+                          "cornerRadius": 12,
+                          "stroke": "#FFFFFF1F",
+                          "strokeWidth": 1,
+                          "padding": [
+                            0,
+                            24
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "P77OO",
+                              "name": "Label",
+                              "fill": "#E7EAEE",
+                              "content": "View on GitHub",
+                              "fontFamily": "Inter",
+                              "fontSize": 16,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "a9qME",
+                      "name": "Facts",
+                      "fill": "#6B7380",
+                      "content": "Linux · x86_64 · glibc 2.35+ · tar.gz",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "text",
+                      "id": "ERP1t",
+                      "name": "Alt arch",
+                      "fill": "#3DD6F5",
+                      "content": "On ARM? Get the aarch64 archive.",
+                      "fontFamily": "Inter",
+                      "fontSize": 13,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "text",
+                      "id": "bo7fr",
+                      "name": "Systems head",
+                      "fill": "#A2AAB6",
+                      "content": "SUPPORTED SYSTEMS",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 12,
+                      "fontWeight": "normal",
+                      "letterSpacing": 1.5
+                    },
+                    {
+                      "type": "frame",
+                      "id": "MPczc",
+                      "name": "Systems",
+                      "width": "fill_container",
+                      "gap": 16,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "HaTQq",
+                          "name": "macOS",
+                          "width": "fill_container",
+                          "fill": "#FFFFFF06",
+                          "cornerRadius": 14,
+                          "stroke": "#FFFFFF12",
+                          "strokeWidth": 1,
+                          "layout": "vertical",
+                          "gap": 8,
+                          "padding": 20,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "zzoZY",
+                              "name": "Head",
+                              "width": "fill_container",
+                              "gap": 10,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "W6BLxi",
+                                  "name": "Name",
+                                  "fill": "#E7EAEE",
+                                  "content": "macOS",
+                                  "fontFamily": "Inter",
+                                  "fontSize": 17,
+                                  "fontWeight": "600"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "DqP4O",
+                              "name": "Spec",
+                              "fill": "#A2AAB6",
+                              "content": "Apple Silicon · macOS 11 or later",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "FhBHz",
+                              "name": "Spec",
+                              "fill": "#A2AAB6",
+                              "content": "Notarized · updates itself",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "aupDr",
+                              "name": "Link",
+                              "fill": "#3DD6F5",
+                              "content": "Download the DMG ↓",
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "aHXzr",
+                          "name": "Linux",
+                          "width": "fill_container",
+                          "fill": "#3DD6F514",
+                          "cornerRadius": 14,
+                          "stroke": "#3DD6F566",
+                          "strokeWidth": 1,
+                          "layout": "vertical",
+                          "gap": 8,
+                          "padding": 20,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "LBQKL",
+                              "name": "Head",
+                              "width": "fill_container",
+                              "gap": 10,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "ONDww",
+                                  "name": "Name",
+                                  "fill": "#E7EAEE",
+                                  "content": "Linux",
+                                  "fontFamily": "Inter",
+                                  "fontSize": 17,
+                                  "fontWeight": "600"
+                                },
+                                {
+                                  "type": "frame",
+                                  "id": "f1Occ",
+                                  "name": "Your system",
+                                  "fill": "#3DD6F51F",
+                                  "cornerRadius": 6,
+                                  "padding": [
+                                    3,
+                                    8
+                                  ],
+                                  "children": [
+                                    {
+                                      "type": "text",
+                                      "id": "KKD3k",
+                                      "name": "Text",
+                                      "fill": "#3DD6F5",
+                                      "content": "YOUR SYSTEM",
+                                      "fontFamily": "JetBrains Mono",
+                                      "fontSize": 10,
+                                      "fontWeight": "normal",
+                                      "letterSpacing": 1
+                                    }
+                                  ]
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "f8e8ex",
+                              "name": "Spec",
+                              "fill": "#A2AAB6",
+                              "content": "x86_64 or aarch64 · glibc 2.35+",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "df6vb",
+                              "name": "Spec",
+                              "fill": "#A2AAB6",
+                              "content": "Ubuntu 22.04, Debian 12, Fedora 36 or newer",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "FzwFQ",
+                              "name": "Link",
+                              "fill": "#3DD6F5",
+                              "content": "x86_64 ↓     aarch64 ↓",
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "ntoN6",
+                      "name": "Install",
+                      "gap": 26,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "k9FGo",
+                          "name": "Step 1",
+                          "gap": 10,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "M43zZ4",
+                              "name": "Num",
+                              "width": 22,
+                              "height": 22,
+                              "cornerRadius": 11,
+                              "stroke": "#3DD6F566",
+                              "strokeWidth": 1,
+                              "justifyContent": "center",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "Z6tDij",
+                                  "name": "N",
+                                  "fill": "#3DD6F5",
+                                  "content": "1",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 11,
+                                  "fontWeight": "600"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "lMDsB",
+                              "name": "Text",
+                              "fill": "#A2AAB6",
+                              "content": "Unpack into ~/.local",
+                              "fontFamily": "Inter",
+                              "fontSize": 14.5,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "HrRNN",
+                          "name": "Step 2",
+                          "gap": 10,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "Ybb4B",
+                              "name": "Num",
+                              "width": 22,
+                              "height": 22,
+                              "cornerRadius": 11,
+                              "stroke": "#3DD6F566",
+                              "strokeWidth": 1,
+                              "justifyContent": "center",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "VOSR1",
+                                  "name": "N",
+                                  "fill": "#3DD6F5",
+                                  "content": "2",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 11,
+                                  "fontWeight": "600"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "i6T2c",
+                              "name": "Text",
+                              "fill": "#A2AAB6",
+                              "content": "Open pdfxray from the app menu",
+                              "fontFamily": "Inter",
+                              "fontSize": 14.5,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "wWCsw",
+                          "name": "Step 3",
+                          "gap": 10,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "j5AxT",
+                              "name": "Num",
+                              "width": 22,
+                              "height": 22,
+                              "cornerRadius": 11,
+                              "stroke": "#3DD6F566",
+                              "strokeWidth": 1,
+                              "justifyContent": "center",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "B51g4",
+                                  "name": "N",
+                                  "fill": "#3DD6F5",
+                                  "content": "3",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 11,
+                                  "fontWeight": "600"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "W9uUx7",
+                              "name": "Text",
+                              "fill": "#A2AAB6",
+                              "content": "Open a PDF",
+                              "fontFamily": "Inter",
+                              "fontSize": 14.5,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "frame",
+              "id": "gerjW",
+              "name": "Windows visitor",
+              "width": 860,
+              "layout": "vertical",
+              "gap": 14,
+              "children": [
+                {
+                  "type": "text",
+                  "id": "J21Sw",
+                  "name": "Label",
+                  "fill": "#3DD6F5",
+                  "content": "WINDOWS OR ANOTHER SYSTEM",
+                  "fontFamily": "JetBrains Mono",
+                  "fontSize": 12,
+                  "fontWeight": "normal",
+                  "letterSpacing": 1.5
+                },
+                {
+                  "type": "frame",
+                  "id": "DGGpY",
+                  "name": "Download card",
+                  "width": 860,
+                  "fill": "#0E1115",
+                  "cornerRadius": 24,
+                  "stroke": "#FFFFFF1F",
+                  "strokeWidth": 1,
+                  "layout": "vertical",
+                  "gap": 22,
+                  "padding": 56,
+                  "alignItems": "center",
+                  "children": [
+                    {
+                      "type": "frame",
+                      "id": "p2sCdY",
+                      "name": "App icon",
+                      "width": 96,
+                      "height": 96,
+                      "fill": "#181C21",
+                      "cornerRadius": 22,
+                      "stroke": "#3DD6F566",
+                      "strokeWidth": 1
+                    },
+                    {
+                      "type": "text",
+                      "id": "fYRLX",
+                      "name": "Eyebrow",
+                      "fill": "#A2AAB6",
+                      "content": "FREE · MIT LICENSED · WRITTEN IN RUST",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 12,
+                      "fontWeight": "500",
+                      "letterSpacing": 1.7
+                    },
+                    {
+                      "type": "text",
+                      "id": "E4Rus",
+                      "name": "Headline",
+                      "fill": "#E7EAEE",
+                      "content": "Open the file. See everything.",
+                      "fontFamily": "Inter",
+                      "fontSize": 40,
+                      "fontWeight": "700",
+                      "letterSpacing": -0.8
+                    },
+                    {
+                      "type": "text",
+                      "id": "E85Ou",
+                      "name": "Lede",
+                      "fill": "#A2AAB6",
+                      "textGrowth": "fixed-width",
+                      "width": 520,
+                      "content": "Signed with a Developer ID and notarized by Apple, so it opens without warnings, and it keeps itself up to date.",
+                      "lineHeight": 1.5,
+                      "textAlign": "center",
+                      "fontFamily": "Inter",
+                      "fontSize": 17,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "nt6Nh",
+                      "name": "CTA",
+                      "gap": 12,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "Usj9E",
+                          "name": "Primary",
+                          "height": 50,
+                          "fill": {
+                            "type": "gradient",
+                            "gradientType": "linear",
+                            "enabled": true,
+                            "rotation": 180,
+                            "size": {
+                              "height": 1
+                            },
+                            "colors": [
+                              {
+                                "color": "#6FE3F9",
+                                "position": 0
+                              },
+                              {
+                                "color": "#2CC6E8",
+                                "position": 1
+                              }
+                            ]
+                          },
+                          "cornerRadius": 12,
+                          "gap": 8,
+                          "padding": [
+                            0,
+                            24
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "Zr3kD",
+                              "name": "Label",
+                              "fill": "#05212A",
+                              "content": "↓  Download for macOS",
+                              "fontFamily": "Inter",
+                              "fontSize": 16,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "M4pDgz",
+                          "name": "Ghost",
+                          "height": 50,
+                          "fill": "#FFFFFF0A",
+                          "cornerRadius": 12,
+                          "stroke": "#FFFFFF1F",
+                          "strokeWidth": 1,
+                          "padding": [
+                            0,
+                            24
+                          ],
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "text",
+                              "id": "xFvv6",
+                              "name": "Label",
+                              "fill": "#E7EAEE",
+                              "content": "View on GitHub",
+                              "fontFamily": "Inter",
+                              "fontSize": 16,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "wvj15",
+                      "name": "Facts",
+                      "fill": "#6B7380",
+                      "content": "v0.8.0 · macOS 11+ · Apple Silicon · 19 MB · notarized",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 11.5,
+                      "fontWeight": "normal"
+                    },
+                    {
+                      "type": "frame",
+                      "id": "VJHPU",
+                      "name": "Notice",
+                      "fill": "#FBBF2414",
+                      "cornerRadius": 10,
+                      "stroke": "#FBBF2440",
+                      "strokeWidth": 1,
+                      "padding": [
+                        10,
+                        16
+                      ],
+                      "children": [
+                        {
+                          "type": "text",
+                          "id": "l90ebW",
+                          "name": "Text",
+                          "fill": "#E7EAEE",
+                          "content": "There is no build for this system yet. pdfxray runs on macOS and on 64-bit Linux.",
+                          "fontFamily": "Inter",
+                          "fontSize": 14,
+                          "fontWeight": "normal"
+                        }
+                      ]
+                    },
+                    {
+                      "type": "text",
+                      "id": "hPqDC",
+                      "name": "Systems head",
+                      "fill": "#A2AAB6",
+                      "content": "SUPPORTED SYSTEMS",
+                      "fontFamily": "JetBrains Mono",
+                      "fontSize": 12,
+                      "fontWeight": "normal",
+                      "letterSpacing": 1.5
+                    },
+                    {
+                      "type": "frame",
+                      "id": "FcIpw",
+                      "name": "Systems",
+                      "width": "fill_container",
+                      "gap": 16,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "yRMxw",
+                          "name": "macOS",
+                          "width": "fill_container",
+                          "fill": "#FFFFFF06",
+                          "cornerRadius": 14,
+                          "stroke": "#FFFFFF12",
+                          "strokeWidth": 1,
+                          "layout": "vertical",
+                          "gap": 8,
+                          "padding": 20,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "w4YrVW",
+                              "name": "Head",
+                              "width": "fill_container",
+                              "gap": 10,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "cYlVj",
+                                  "name": "Name",
+                                  "fill": "#E7EAEE",
+                                  "content": "macOS",
+                                  "fontFamily": "Inter",
+                                  "fontSize": 17,
+                                  "fontWeight": "600"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "X2PDQS",
+                              "name": "Spec",
+                              "fill": "#A2AAB6",
+                              "content": "Apple Silicon · macOS 11 or later",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "b81kxL",
+                              "name": "Spec",
+                              "fill": "#A2AAB6",
+                              "content": "Notarized · updates itself",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "XLf7Q",
+                              "name": "Link",
+                              "fill": "#3DD6F5",
+                              "content": "Download the DMG ↓",
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "pIA5U",
+                          "name": "Linux",
+                          "width": "fill_container",
+                          "fill": "#FFFFFF06",
+                          "cornerRadius": 14,
+                          "stroke": "#FFFFFF12",
+                          "strokeWidth": 1,
+                          "layout": "vertical",
+                          "gap": 8,
+                          "padding": 20,
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "c8tQo",
+                              "name": "Head",
+                              "width": "fill_container",
+                              "gap": 10,
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "uPm7Q",
+                                  "name": "Name",
+                                  "fill": "#E7EAEE",
+                                  "content": "Linux",
+                                  "fontFamily": "Inter",
+                                  "fontSize": 17,
+                                  "fontWeight": "600"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "x1lBQe",
+                              "name": "Spec",
+                              "fill": "#A2AAB6",
+                              "content": "x86_64 or aarch64 · glibc 2.35+",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "k0IP7r",
+                              "name": "Spec",
+                              "fill": "#A2AAB6",
+                              "content": "Ubuntu 22.04, Debian 12, Fedora 36 or newer",
+                              "fontFamily": "JetBrains Mono",
+                              "fontSize": 12,
+                              "fontWeight": "normal"
+                            },
+                            {
+                              "type": "text",
+                              "id": "Sajom",
+                              "name": "Link",
+                              "fill": "#3DD6F5",
+                              "content": "x86_64 ↓     aarch64 ↓",
+                              "fontFamily": "Inter",
+                              "fontSize": 14,
+                              "fontWeight": "600"
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    {
+                      "type": "frame",
+                      "id": "fNPP8",
+                      "name": "Install",
+                      "gap": 26,
+                      "children": [
+                        {
+                          "type": "frame",
+                          "id": "kLKZm",
+                          "name": "Step 1",
+                          "gap": 10,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "Y5ETz",
+                              "name": "Num",
+                              "width": 22,
+                              "height": 22,
+                              "cornerRadius": 11,
+                              "stroke": "#3DD6F566",
+                              "strokeWidth": 1,
+                              "justifyContent": "center",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "K0IQQy",
+                                  "name": "N",
+                                  "fill": "#3DD6F5",
+                                  "content": "1",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 11,
+                                  "fontWeight": "600"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "EIDx5",
+                              "name": "Text",
+                              "fill": "#A2AAB6",
+                              "content": "Open the DMG",
+                              "fontFamily": "Inter",
+                              "fontSize": 14.5,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "bYsNJ",
+                          "name": "Step 2",
+                          "gap": 10,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "W0EOk",
+                              "name": "Num",
+                              "width": 22,
+                              "height": 22,
+                              "cornerRadius": 11,
+                              "stroke": "#3DD6F566",
+                              "strokeWidth": 1,
+                              "justifyContent": "center",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "U9fyUA",
+                                  "name": "N",
+                                  "fill": "#3DD6F5",
+                                  "content": "2",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 11,
+                                  "fontWeight": "600"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "SIszM",
+                              "name": "Text",
+                              "fill": "#A2AAB6",
+                              "content": "Drag pdfxray to Applications",
+                              "fontFamily": "Inter",
+                              "fontSize": 14.5,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        },
+                        {
+                          "type": "frame",
+                          "id": "bfUgW",
+                          "name": "Step 3",
+                          "gap": 10,
+                          "alignItems": "center",
+                          "children": [
+                            {
+                              "type": "frame",
+                              "id": "oaNGk",
+                              "name": "Num",
+                              "width": 22,
+                              "height": 22,
+                              "cornerRadius": 11,
+                              "stroke": "#3DD6F566",
+                              "strokeWidth": 1,
+                              "justifyContent": "center",
+                              "alignItems": "center",
+                              "children": [
+                                {
+                                  "type": "text",
+                                  "id": "ynDxw",
+                                  "name": "N",
+                                  "fill": "#3DD6F5",
+                                  "content": "3",
+                                  "fontFamily": "JetBrains Mono",
+                                  "fontSize": 11,
+                                  "fontWeight": "600"
+                                }
+                              ]
+                            },
+                            {
+                              "type": "text",
+                              "id": "C9CUQx",
+                              "name": "Text",
+                              "fill": "#A2AAB6",
+                              "content": "Open a PDF",
+                              "fontFamily": "Inter",
+                              "fontSize": 14.5,
+                              "fontWeight": "normal"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
                 }
               ]
             }
