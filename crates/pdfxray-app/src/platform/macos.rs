@@ -125,12 +125,37 @@ pub fn install(inbox: &Arc<Inbox>) -> Option<MenuBar> {
     Some(bar)
 }
 
-fn command_item(command: MenuCommand, title: &str, accelerator: Option<Accelerator>) -> MenuItem {
+/// The menu item of `command`, with the key [`MenuCommand::shortcut`] gives it.
+fn command_item(command: MenuCommand, title: &str) -> MenuItem {
+    let accelerator = command.shortcut().and_then(accelerator);
     MenuItem::with_id(command.id(), title, true, accelerator)
 }
 
-fn key(modifiers: Modifiers, code: Code) -> Accelerator {
-    Accelerator::new(Some(modifiers), code)
+/// `shortcut` as the menu bar takes it; `None` for a key no command uses.
+fn accelerator(shortcut: egui::KeyboardShortcut) -> Option<Accelerator> {
+    let code = match shortcut.logical_key {
+        egui::Key::N => Code::KeyN,
+        egui::Key::O => Code::KeyO,
+        egui::Key::R => Code::KeyR,
+        egui::Key::V => Code::KeyV,
+        egui::Key::W => Code::KeyW,
+        egui::Key::Equals => Code::Equal,
+        egui::Key::Minus => Code::Minus,
+        egui::Key::Num0 => Code::Digit0,
+        egui::Key::Num9 => Code::Digit9,
+        _ => return None,
+    };
+    let held = shortcut.modifiers;
+    let modifiers = [
+        (held.command || held.mac_cmd, Modifiers::SUPER),
+        (held.ctrl, Modifiers::CONTROL),
+        (held.alt, Modifiers::ALT),
+        (held.shift, Modifiers::SHIFT),
+    ]
+    .into_iter()
+    .filter(|(on, _)| *on)
+    .fold(Modifiers::empty(), |all, (_, one)| all | one);
+    Some(Accelerator::new(Some(modifiers), code))
 }
 
 fn about() -> AboutMetadata {
@@ -149,7 +174,6 @@ fn about() -> AboutMetadata {
 }
 
 fn build() -> muda::Result<MenuBar> {
-    let cmd = Modifiers::SUPER;
     // Disabled until this process runs the updater.
     let check_updates = pdfxray_macos::updater_bundled()
         .then(|| MenuItem::with_id(CHECK_FOR_UPDATES, "Check for Updates\u{2026}", false, None));
@@ -178,45 +202,29 @@ fn build() -> muda::Result<MenuBar> {
     )?;
 
     let recent = Submenu::new("Open Recent", true);
-    let validate = command_item(
-        MenuCommand::Validate,
-        "Validate",
-        Some(key(cmd | Modifiers::SHIFT, Code::KeyV)),
-    );
-    let compare = command_item(
-        MenuCommand::CompareWith,
-        "Compare With\u{2026}",
-        Some(key(cmd | Modifiers::ALT, Code::KeyO)),
-    );
-    let reload = command_item(MenuCommand::Reload, "Reload", Some(key(cmd, Code::KeyR)));
+    let validate = command_item(MenuCommand::Validate, "Validate");
+    let compare = command_item(MenuCommand::CompareWith, "Compare With\u{2026}");
+    let reload = command_item(MenuCommand::Reload, "Reload");
     let file = Submenu::with_items(
         "File",
         true,
         &[
-            &command_item(MenuCommand::NewWindow, "New Window", Some(key(cmd, Code::KeyN))),
-            &command_item(MenuCommand::Open, "Open\u{2026}", Some(key(cmd, Code::KeyO))),
+            &command_item(MenuCommand::NewWindow, "New Window"),
+            &command_item(MenuCommand::Open, "Open\u{2026}"),
             &recent,
             &compare,
             &reload,
             &PredefinedMenuItem::separator(),
-            &command_item(
-                MenuCommand::CloseWindow,
-                "Close Window",
-                Some(key(cmd, Code::KeyW)),
-            ),
+            &command_item(MenuCommand::CloseWindow, "Close Window"),
             &PredefinedMenuItem::separator(),
             &validate,
         ],
     )?;
 
-    let zoom_in = command_item(MenuCommand::ZoomIn, "Zoom In", Some(key(cmd, Code::Equal)));
-    let zoom_out = command_item(MenuCommand::ZoomOut, "Zoom Out", Some(key(cmd, Code::Minus)));
-    let actual = command_item(
-        MenuCommand::ActualSize,
-        "Actual Size",
-        Some(key(cmd, Code::Digit0)),
-    );
-    let fit = command_item(MenuCommand::FitPage, "Fit Page", Some(key(cmd, Code::Digit9)));
+    let zoom_in = command_item(MenuCommand::ZoomIn, "Zoom In");
+    let zoom_out = command_item(MenuCommand::ZoomOut, "Zoom Out");
+    let actual = command_item(MenuCommand::ActualSize, "Actual Size");
+    let fit = command_item(MenuCommand::FitPage, "Fit Page");
     let view = Submenu::with_items(
         "View",
         true,
@@ -245,7 +253,7 @@ fn build() -> muda::Result<MenuBar> {
     let help = Submenu::with_items(
         "Help",
         true,
-        &[&command_item(MenuCommand::UserGuide, "pdfxray User Guide", None)],
+        &[&command_item(MenuCommand::UserGuide, "pdfxray User Guide")],
     )?;
     help.set_as_help_menu_for_nsapp();
 
@@ -333,5 +341,42 @@ impl MenuBar {
             let _ = self.recent.append(item.as_ref());
         }
         self.listed = Some(recents.to_vec());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn every_menu_command_gets_the_accelerator_of_its_shortcut() {
+        let cmd = Modifiers::SUPER;
+        let key = |modifiers: Modifiers, code: Code| Some(Accelerator::new(Some(modifiers), code));
+        let got: Vec<_> = MenuCommand::FIXED
+            .into_iter()
+            .map(|command| (command, command.shortcut().and_then(accelerator)))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (MenuCommand::NewWindow, key(cmd, Code::KeyN)),
+                (MenuCommand::Open, key(cmd, Code::KeyO)),
+                (MenuCommand::ClearRecent, None),
+                (MenuCommand::CompareWith, key(cmd | Modifiers::ALT, Code::KeyO)),
+                (MenuCommand::Reload, key(cmd, Code::KeyR)),
+                (MenuCommand::CloseWindow, key(cmd, Code::KeyW)),
+                (MenuCommand::Validate, key(cmd | Modifiers::SHIFT, Code::KeyV)),
+                (MenuCommand::ZoomIn, key(cmd, Code::Equal)),
+                (MenuCommand::ZoomOut, key(cmd, Code::Minus)),
+                (MenuCommand::ActualSize, key(cmd, Code::Digit0)),
+                (MenuCommand::FitPage, key(cmd, Code::Digit9)),
+                (MenuCommand::UserGuide, None),
+            ]
+        );
+        // Smoke: a key no command uses gets no accelerator rather than a wrong one.
+        let unused = egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::F12);
+        assert_eq!(accelerator(unused), None);
     }
 }

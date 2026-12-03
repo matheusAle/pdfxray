@@ -43,6 +43,11 @@ pub fn icon_assets_dir(root: &Path) -> PathBuf {
     root.join("assets").join("icon")
 }
 
+/// `assets/fonts/`: the fonts compiled into the app, each family with its `<Family>-OFL.txt`.
+pub fn fonts_dir(root: &Path) -> PathBuf {
+    root.join("assets").join("fonts")
+}
+
 /// `assets/icon/pdfxray.iconset/`: the PNGs `cargo xtask icon` folds into the `.icns`.
 pub fn iconset_dir(root: &Path) -> PathBuf {
     icon_assets_dir(root).join("pdfxray.iconset")
@@ -70,6 +75,7 @@ mod tests {
         assert_eq!(pdfium_dir(root), Path::new("/repo/target/pdfium"));
         assert_eq!(sparkle_dir(root), Path::new("/repo/target/sparkle"));
         assert_eq!(icon_path(root), Path::new("/repo/assets/pdfxray.icns"));
+        assert_eq!(fonts_dir(root), Path::new("/repo/assets/fonts"));
         assert_eq!(icon_assets_dir(root), Path::new("/repo/assets/icon"));
         assert_eq!(iconset_dir(root), Path::new("/repo/assets/icon/pdfxray.iconset"));
         assert_eq!(bundle_dir(&root.join("target")), Path::new("/repo/target/bundle"));

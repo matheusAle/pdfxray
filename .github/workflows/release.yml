@@ -1,10 +1,12 @@
 name: Release
 
-# Push a tag `vX.Y.Z` (or `vX.Y.Z-rc.N`) to build the macOS app and publish it on a GitHub release
-# and on dl.pdfxray.app (Cloudflare R2). Two jobs: `macos` builds, signs, notarizes and makes the
-# GitHub release; `publish` copies that release's files to R2 and writes the update feed. When
-# only publishing fails, "Re-run failed jobs" repeats just `publish`, with the same bytes; Actions ›
-# Release › Run workflow publishes an existing release by tag.
+# Push a tag `vX.Y.Z` (or `vX.Y.Z-rc.N`) to build the macOS app and the Linux archives and publish
+# them on a GitHub release and on dl.pdfxray.app (Cloudflare R2). `macos` builds,
+# signs and notarizes the app; `linux` builds the archive for x86_64 and aarch64; `release` makes
+# the GitHub release from both, with one SHA256SUMS; `publish` copies the release's files to R2
+# and writes the update feed. A failed build stops before any release exists, so "Re-run failed jobs"
+# is safe. When only publishing fails, "Re-run failed jobs" repeats just `publish`, with the same
+# bytes; Actions › Release › Run workflow publishes an existing release by tag.
 # The tag's version must match `[workspace.package].version` in Cargo.toml (xtask checks).
 # See docs/releasing.md for the secrets and variables this uses; without them the workflow still
 # runs, with an ad-hoc signed build (which has no updater) and no Cloudflare upload.
@@ -172,14 +174,96 @@ jobs:
             xcrun stapler validate "$dmg"
           fi
 
-      - name: Checksums and release notes
-        env:
-          SIGNED: ${{ steps.creds.outputs.sign }}
+      # One folder, so the files land side by side in the release job.
+      - run: cp "$RUNNER_TEMP/notes.md" target/bundle/notes.md
+      - name: Keep the bundle and the release notes for the release job
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: |
+            target/bundle/pdfxray-*-macos-aarch64.dmg
+            target/bundle/pdfxray-*-macos-aarch64.zip
+            target/bundle/notes.md
+          if-no-files-found: error
+
+      - name: Remove the temporary keychain and API key
+        if: always() && steps.creds.outputs.sign == 'true'
+        run: |
+          if [ -n "$KEYCHAIN_PATH" ]; then security delete-keychain "$KEYCHAIN_PATH" || true; fi
+          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/AuthKey.p8"
+
+  # glibc 2.35 (Ubuntu 22.04) is the oldest system the binaries run on: they are built on it.
+  linux:
+    name: Linux archive (${{ matrix.arch }})
+    if: github.event_name == 'push'
+    strategy:
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.arch }}
+
+      - name: Bundle
+        run: |
+          # Reproducible: the archive's dates are the tagged commit's.
+          SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
+            cargo xtask bundle --version "${GITHUB_REF_NAME#v}"
+
+      - name: Verify the archive
         run: |
           cd target/bundle
-          shasum -a 256 pdfxray-*-macos-aarch64.dmg pdfxray-*-macos-aarch64.zip | tee SHA256SUMS
+          archive="$(ls pdfxray-*-linux-${{ matrix.arch }}.tar.gz)"
+          rm -rf verify && mkdir verify
+          tar -xzf "$archive" -C verify --strip-components=1
+          for exe in verify/bin/pdfxray verify/bin/pdfxray-app; do
+            # Only the C library: the app opens X11, Wayland and the GPU drivers at run time.
+            ldd "$exe"
+            if ldd "$exe" | grep -vE 'linux-vdso|ld-linux|libc\.so|libm\.so|libgcc_s\.so'; then
+              echo "::error::$exe links more than the C library"; exit 1
+            fi
+            newest="$(objdump -T "$exe" | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)"
+            echo "$exe needs $newest"
+            test "$(printf '%s\nGLIBC_2.35\n' "$newest" | sort -V | tail -1)" = GLIBC_2.35
+          done
+          # The binary reports Cargo.toml's version: a release candidate's suffix is not in it.
+          version="${GITHUB_REF_NAME#v}"
+          test "$(verify/bin/pdfxray --version)" = "pdfxray ${version%%-*}"
+          verify/bin/pdfxray info "$GITHUB_WORKSPACE/fixtures/generated/minimal-one-page.pdf"
+          rm -rf verify
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: target/bundle/pdfxray-*-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: GitHub release
+    needs: [macos, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Checksums and release notes
+        env:
+          SIGNED: ${{ needs.macos.outputs.signed }}
+        run: |
+          cd dist
+          sha256sum pdfxray-*-macos-aarch64.dmg pdfxray-*-macos-aarch64.zip \
+            pdfxray-*-linux-*.tar.gz | tee SHA256SUMS
           {
-            cat "$RUNNER_TEMP/notes.md"
+            cat notes.md
             echo
             echo "---"
             echo
@@ -190,33 +274,33 @@ jobs:
               echo "Gatekeeper blocks it after download: see \"Gatekeeper and ad-hoc builds\" in docs/releasing.md."
             fi
             echo
-            echo "Verify the download with \`shasum -a 256 -c SHA256SUMS\`."
+            echo "Linux builds for x86_64 and aarch64 (glibc 2.35+: Ubuntu 22.04, Debian 12, Fedora 36 or newer):"
+            echo "the command line \`pdfxray\` and the app \`pdfxray-app\`. Install for the current user with"
+            echo "\`tar -xzf pdfxray-*-linux-<arch>.tar.gz -C ~/.local --strip-components=1\`."
+            echo
+            echo "Verify the download with \`shasum -a 256 -c --ignore-missing SHA256SUMS\`."
           } > RELEASE_NOTES.md
 
       - name: Publish the GitHub release
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            target/bundle/pdfxray-*-macos-aarch64.dmg
-            target/bundle/pdfxray-*-macos-aarch64.zip
-            target/bundle/SHA256SUMS
-          body_path: target/bundle/RELEASE_NOTES.md
+            dist/pdfxray-*-macos-aarch64.dmg
+            dist/pdfxray-*-macos-aarch64.zip
+            dist/pdfxray-*-linux-x86_64.tar.gz
+            dist/pdfxray-*-linux-aarch64.tar.gz
+            dist/SHA256SUMS
+          body_path: dist/RELEASE_NOTES.md
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}
           fail_on_unmatched_files: true
 
-      - name: Remove the temporary keychain and API key
-        if: always() && steps.creds.outputs.sign == 'true'
-        run: |
-          if [ -n "$KEYCHAIN_PATH" ]; then security delete-keychain "$KEYCHAIN_PATH" || true; fi
-          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/AuthKey.p8"
-
   publish:
     name: publish to dl.pdfxray.app
-    needs: macos
+    needs: [macos, release]
     # After a signed build, or by hand for an existing release.
     if: >-
-      always() && ((needs.macos.result == 'success' && needs.macos.outputs.signed == 'true')
+      always() && ((needs.release.result == 'success' && needs.macos.outputs.signed == 'true')
       || github.event_name == 'workflow_dispatch')
     runs-on: macos-latest
     env:
@@ -240,8 +324,10 @@ jobs:
           fi
           mkdir -p target/bundle && cd target/bundle
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" \
-            --pattern 'pdfxray-*-macos-aarch64.*' --pattern SHA256SUMS
-          shasum -a 256 -c SHA256SUMS
+            --pattern 'pdfxray-*-macos-aarch64.*' --pattern 'pdfxray-*-linux-*.tar.gz' \
+            --pattern SHA256SUMS
+          # A release made before the Linux archives has none: SHA256SUMS lists only what exists.
+          shasum -a 256 -c --ignore-missing SHA256SUMS
 
       - name: Only a notarized build goes to the download host
         run: |
@@ -261,12 +347,24 @@ jobs:
           immutable="public, max-age=31536000, immutable"
           for f in pdfxray-*-macos-aarch64.dmg; do put "releases/$version/$f" "$f" application/x-apple-diskimage "$immutable"; done
           for f in pdfxray-*-macos-aarch64.zip; do put "releases/$version/$f" "$f" application/zip "$immutable"; done
+          for f in pdfxray-*-linux-*.tar.gz; do
+            [ -e "$f" ] || continue
+            put "releases/$version/$f" "$f" application/gzip "$immutable"
+          done
           put "releases/$version/SHA256SUMS" SHA256SUMS "text/plain; charset=utf-8" "$immutable"
           # Release candidates stay under releases/<version>/; only a stable release moves latest/.
           case "$TAG" in
             *-*) ;;
-            # An architecture-neutral name, so the site link survives build changes.
-            *) put latest/pdfxray-macos.dmg pdfxray-*-macos-aarch64.dmg application/x-apple-diskimage "public, max-age=300" ;;
+            # Names without the version, so the site's links survive releases.
+            *)
+              put latest/pdfxray-macos.dmg pdfxray-*-macos-aarch64.dmg application/x-apple-diskimage "public, max-age=300"
+              for arch in x86_64 aarch64; do
+                for f in pdfxray-*-linux-"$arch".tar.gz; do
+                  [ -e "$f" ] || continue
+                  put "latest/pdfxray-linux-$arch.tar.gz" "$f" application/gzip "public, max-age=300"
+                done
+              done
+              ;;
           esac
 
       - name: Publish the update feed (stable releases only)

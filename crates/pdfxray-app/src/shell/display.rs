@@ -43,8 +43,12 @@ pub const LINE_WEIGHTS_LABEL: &str = "Line weights";
 /// Acrobat's *Use 2D graphics acceleration* preference.
 pub const GPU_LABEL: &str = "2D graphics acceleration";
 
-/// What the popover says while comparing, whose pages are drawn on this Mac's pixels.
-pub const COMPARING_NOTE: &str = "A comparison is drawn on this Mac's pixels.";
+/// What the popover says while comparing, whose pages are drawn on this screen's own pixels.
+pub const COMPARING_NOTE: &str = if cfg!(target_os = "macos") {
+    "A comparison is drawn on this Mac's pixels."
+} else {
+    "A comparison is drawn on this display's pixels."
+};
 
 /// Outer width of the popover.
 const POPOVER_W: f32 = 360.0;

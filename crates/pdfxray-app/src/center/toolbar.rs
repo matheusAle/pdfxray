@@ -7,6 +7,7 @@ use pdfxray_core::numeric::f32_from_usize;
 use super::{pick, view_menu};
 use crate::components::{Icon, ToolButton, tooltip};
 use crate::modes::ViewTool;
+use crate::shortcuts;
 use crate::state::AppState;
 use crate::theme::{fonts, tokens};
 use crate::view::ZoomMode;
@@ -253,13 +254,23 @@ fn zoom(ui: &mut Ui, state: &mut AppState) {
     if zoom_in.clicked() {
         state.zoom_in();
     }
-    tooltip::named(zoom_in, ZOOM_IN_LABEL, "Magnify the page", Some("⌘="));
+    tooltip::named(
+        zoom_in,
+        ZOOM_IN_LABEL,
+        "Magnify the page",
+        Some(&shortcuts::text(shortcuts::ZOOM_IN)),
+    );
     let readout = zoom_text(state.canvas.zoom);
     let response = ToolButton::new(&readout).min_width(zoom_slot(ui)).show(ui);
     if response.clicked() {
         state.set_zoom(1.0);
     }
-    tooltip::named(response, "Actual size", "Reset the zoom to 100%", Some("⌘0"));
+    tooltip::named(
+        response,
+        "Actual size",
+        "Reset the zoom to 100%",
+        Some(&shortcuts::text(shortcuts::ACTUAL_SIZE)),
+    );
     let zoom_out = ToolButton::new(ZOOM_OUT_LABEL)
         .icon(Icon::ZoomOut)
         .icon_only(true)
@@ -267,7 +278,12 @@ fn zoom(ui: &mut Ui, state: &mut AppState) {
     if zoom_out.clicked() {
         state.zoom_out();
     }
-    tooltip::named(zoom_out, ZOOM_OUT_LABEL, "Shrink the page", Some("⌘-"));
+    tooltip::named(
+        zoom_out,
+        ZOOM_OUT_LABEL,
+        "Shrink the page",
+        Some(&shortcuts::text(shortcuts::ZOOM_OUT)),
+    );
     let fit = ToolButton::new(FIT_LABEL)
         .icon(Icon::Fit)
         .icon_only(true)

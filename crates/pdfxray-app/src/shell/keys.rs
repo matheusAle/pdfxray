@@ -1,7 +1,9 @@
 //! Global shortcuts (the keyboard table of the design).
 //!
-//! ⌘N new window · ⌘O open · ⌥⌘O compare with · ⌘R reload · ⌘W close window (the macOS menu bar has these, so there the window
-//! leaves them to it; ⌘Q is egui's own quit shortcut, or the menu's) · ⌘F navigator filter · ⌘1 to ⌘5 drawer tabs · ⌘[ and ⌘] object history (previous and
+//! The menu commands' keys, from `MenuCommand::shortcut`: ⌘N new window · ⌘O open · ⌥⌘O compare
+//! with · ⌘R reload · ⌘W close window · ⇧⌘V validate · ⌘= ⌘- ⌘0 ⌘9 zoom (the macOS menu bar has
+//! these, so there the window leaves them to it; ⌘Q is egui's own quit shortcut, or the menu's) ·
+//! ⌘+ zoom in, on every platform · ⌘F navigator filter · ⌘1 to ⌘5 drawer tabs · ⌘[ and ⌘] object history (previous and
 //! next finding on the Validation entry) · 1 to 6 the toolbar's Pick menu (layer mode) · X I H P C
 //! A the View menu's modes · ⇧T L R its tag overlay options · M B tools · ⌘A selects all of the
 //! Pick target on the page · `[` and `]` step through a multi-selection · Esc: popover, then the
@@ -13,6 +15,7 @@ use egui::{Context, Key, Modifiers, Popup, Ui};
 use crate::center::pick;
 use crate::commands::MenuCommand;
 use crate::modes::ViewTool;
+use crate::shortcuts;
 use crate::state::{AppState, DrawerTab, RailItem};
 use crate::states::Screen;
 
@@ -23,6 +26,10 @@ const DRAWER_KEYS: [Key; 5] = [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::
 pub(super) fn handle(ui: &Ui, state: &mut AppState) {
     let ctx = ui.ctx();
     window_keys(ctx, state);
+    // ⌘+ on every platform: the menu bar has no item for it, so it never runs twice.
+    if ctx.input_mut(|i| i.consume_shortcut(&shortcuts::ZOOM_IN_PLUS)) {
+        MenuCommand::ZoomIn.apply(state, ctx);
+    }
     // The rest belongs to the workspace: the drop zone, the opening card and the encrypted file's
     // explainer have no canvas to act on.
     if state.screen() != Screen::Workspace {
@@ -36,29 +43,40 @@ pub(super) fn handle(ui: &Ui, state: &mut AppState) {
     plain_keys(ctx, state);
 }
 
-/// The keys of the File menu. With a native menu bar the system gives them to its items, which
-/// reach the same commands; handling them here as well would run each command twice.
+/// The keys of the menu bar's commands. With a native menu bar the system gives them to its items,
+/// which reach the same commands; handling them here as well would run each command twice.
 fn window_keys(ctx: &Context, state: &mut AppState) {
     if state.native_menu {
         return;
     }
-    // Before ⌘O, which would take ⌥⌘O for itself.
-    if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND | Modifiers::ALT, Key::O)) {
-        MenuCommand::CompareWith.apply(state, ctx);
-    }
-    for (key, command) in [
-        (Key::N, MenuCommand::NewWindow),
-        (Key::O, MenuCommand::Open),
-        (Key::W, MenuCommand::CloseWindow),
-    ] {
-        if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, key)) {
+    for command in WINDOW_COMMANDS {
+        // Ctrl+Shift+V pastes plain text on Linux: a field being typed in keeps it.
+        if command == MenuCommand::Validate && ctx.text_edit_focused() {
+            continue;
+        }
+        let Some(shortcut) = command.shortcut() else {
+            continue;
+        };
+        if ctx.input_mut(|i| i.consume_shortcut(&shortcut)) {
             command.apply(state, ctx);
         }
     }
-    if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::R)) {
-        MenuCommand::Reload.apply(state, ctx);
-    }
 }
+
+/// The menu commands with a key, most modifiers first: a shortcut ignores an extra Shift or Alt,
+/// so ⌘O checked first would take ⌥⌘O.
+const WINDOW_COMMANDS: [MenuCommand; 10] = [
+    MenuCommand::CompareWith,
+    MenuCommand::Validate,
+    MenuCommand::NewWindow,
+    MenuCommand::Open,
+    MenuCommand::Reload,
+    MenuCommand::CloseWindow,
+    MenuCommand::ZoomIn,
+    MenuCommand::ZoomOut,
+    MenuCommand::ActualSize,
+    MenuCommand::FitPage,
+];
 
 fn command_keys(ctx: &Context, state: &mut AppState) {
     if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::F)) {
@@ -73,14 +91,14 @@ fn command_keys(ctx: &Context, state: &mut AppState) {
     }
     // The same two keys walk the object history, or the findings on the Validation entry.
     let findings = state.nav.rail == RailItem::Validation;
-    if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::OpenBracket)) {
+    if ctx.input_mut(|i| i.consume_shortcut(&shortcuts::BACK)) {
         if findings {
             state.step_finding(-1);
         } else {
             state.history_back();
         }
     }
-    if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::CloseBracket)) {
+    if ctx.input_mut(|i| i.consume_shortcut(&shortcuts::FORWARD)) {
         if findings {
             state.step_finding(1);
         } else {
@@ -103,7 +121,9 @@ fn plain_keys(ctx: &Context, state: &mut AppState) {
     }
     // The tag overlay of the X-ray: ⇧T all tag boxes, L labels, R reading order. In a
     // comparison the same keys act on its canvas: ⇧T the unchanged elements too.
-    let all_boxes = ctx.input(|i| i.key_pressed(Key::T) && i.modifiers.shift_only());
+    let all_boxes = ctx.input(|i| {
+        i.key_pressed(shortcuts::ALL_BOXES.logical_key) && i.modifiers == shortcuts::ALL_BOXES.modifiers
+    });
     if let Some(diff) = &mut state.diff {
         diff.show.unchanged ^= all_boxes;
         diff.show.labels ^= pressed(Key::L);
@@ -151,5 +171,41 @@ fn escape(ctx: &Context, state: &mut AppState) {
         state.show_all_roles();
     } else if !state.keep_primary() {
         state.clear_selection();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    /// How many modifiers `modifiers` holds; `COMMAND` counts once.
+    fn modifier_count(modifiers: Modifiers) -> usize {
+        [
+            modifiers.alt,
+            modifiers.shift,
+            modifiers.ctrl || modifiers.command || modifiers.mac_cmd,
+        ]
+        .into_iter()
+        .filter(|&on| on)
+        .count()
+    }
+
+    #[test]
+    fn the_window_checks_every_menu_key_with_the_most_modifiers_first() {
+        let counts: Vec<usize> = WINDOW_COMMANDS
+            .iter()
+            .map(|command| command.shortcut().map_or(0, |s| modifier_count(s.modifiers)))
+            .collect();
+        assert_eq!(counts, [2, 2, 1, 1, 1, 1, 1, 1, 1, 1]);
+        // Smoke: every menu command with a key is in the list, and none without one.
+        let keyed: Vec<MenuCommand> = MenuCommand::FIXED
+            .into_iter()
+            .filter(|command| command.shortcut().is_some())
+            .collect();
+        let mut listed = WINDOW_COMMANDS.to_vec();
+        listed.sort_by_key(|command| MenuCommand::FIXED.iter().position(|c| c == command));
+        assert_eq!(listed, keyed);
     }
 }

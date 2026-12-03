@@ -7,21 +7,26 @@
 
 mod common;
 
+use std::cell::Cell;
 use std::io;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use common::fake::FakeValidator;
+use common::fake::{Call, FakeValidator};
 use common::{
     Region, Started, app, builder, drop_file, fixture_path, has_label, open_fixture, recording_spawner,
-    wait_for_open,
+    wait_for_open, wait_until,
 };
 use egui::{Key, Modifiers, OutputCommand, Role, ViewportCommand, ViewportId};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use pdfxray_app::brand::{LOGO_LABEL, NAME, VERSION};
-use pdfxray_app::view::ZoomMode;
+use pdfxray_app::shortcuts;
+use pdfxray_app::states::empty::DROP_TITLE;
+use pdfxray_app::view::{self, ZoomMode};
 use pdfxray_app::{Inbox, MenuCommand, PdfxrayApp, RailItem, Recent, Recents, window_title};
+use pdfxray_verapdf::Profile;
 use pretty_assertions::assert_eq;
 
 /// The app with a recording spawner, after its first frames.
@@ -256,6 +261,240 @@ fn with_a_native_menu_bar_the_window_leaves_its_shortcuts_to_it() {
     assert_eq!(shown(&harness), None);
 }
 
+/// The page's zoom, how the canvas picks it, and egui's scale of the whole window.
+fn zooms(harness: &Harness<'_, PdfxrayApp>) -> (f32, ZoomMode, f32) {
+    let canvas = &harness.state().state.canvas;
+    (canvas.zoom, canvas.zoom_mode, harness.ctx.zoom_factor())
+}
+
+/// Presses `key` with `modifiers`, runs the app to rest and returns [`zooms`].
+fn zooms_after(
+    harness: &mut Harness<'_, PdfxrayApp>,
+    modifiers: Modifiers,
+    key: Key,
+) -> (f32, ZoomMode, f32) {
+    harness.key_press_modifiers(modifiers, key);
+    harness.run();
+    zooms(harness)
+}
+
+/// The app with `fake` as veraPDF and a recording spawner, showing `minimal-one-page`.
+fn one_page_app(fake: &Arc<FakeValidator>) -> (Harness<'static, PdfxrayApp>, Started) {
+    let (mut harness, started) = recorded_app();
+    harness.state_mut().state.validator = fake.clone();
+    open_fixture(&mut harness, "minimal-one-page");
+    (harness, started)
+}
+
+#[test]
+fn without_a_menu_bar_the_zoom_keys_zoom_the_page_and_never_scale_the_window() {
+    // minimal-one-page (a 200 × 100 pt page) opens fitted to the canvas, well above 100 %. Each
+    // key then sets the page's zoom: a step of 1.25 in or out, 100 %, or the fit again; egui's
+    // own scale of the window stays at 1.
+    let (mut harness, started) = one_page_app(&FakeValidator::ready());
+    let (fitted, mode, scale) = zooms(&harness);
+    assert_eq!((mode, scale), (ZoomMode::Fit, 1.0));
+    assert!(fitted > 1.25, "the small page fits above 125 %: {fitted}");
+
+    assert_eq!(
+        zooms_after(&mut harness, Modifiers::COMMAND, Key::Equals),
+        (view::zoom_in(fitted), ZoomMode::Manual, 1.0)
+    );
+    assert_eq!(
+        zooms_after(&mut harness, Modifiers::COMMAND, Key::Num0),
+        (1.0, ZoomMode::Manual, 1.0)
+    );
+    assert_eq!(
+        zooms_after(&mut harness, Modifiers::COMMAND, Key::Plus),
+        (1.25, ZoomMode::Manual, 1.0)
+    );
+    assert_eq!(
+        zooms_after(&mut harness, Modifiers::COMMAND, Key::Minus),
+        (1.0, ZoomMode::Manual, 1.0)
+    );
+    assert_eq!(
+        zooms_after(&mut harness, Modifiers::COMMAND, Key::Num9),
+        (fitted, ZoomMode::Fit, 1.0)
+    );
+
+    // Smoke: ⌘8 is no shortcut, so the page stays fitted, and no key started a window.
+    assert_eq!(
+        zooms_after(&mut harness, Modifiers::COMMAND, Key::Num8),
+        (fitted, ZoomMode::Fit, 1.0)
+    );
+    assert_eq!(*started.borrow(), []);
+}
+
+#[test]
+fn without_a_menu_bar_shift_command_v_validates_like_the_validate_button() {
+    // minimal-one-page with a fake veraPDF that is found and answers at once with the canned
+    // PDF/UA-1 report (4 failed rules): ⇧⌘V shows the Validation entry, finds veraPDF, then runs.
+    let fake = FakeValidator::ready();
+    let (mut harness, _started) = one_page_app(&fake);
+    assert_eq!(harness.state().state.nav.rail, RailItem::Tags);
+
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::V);
+    wait_until(&mut harness, "the validation result", |s| {
+        s.document.as_ref().is_some_and(|d| d.doc.validation().is_some()) && !s.validation.is_running()
+    });
+
+    assert_eq!(harness.state().state.nav.rail, RailItem::Validation);
+    assert_eq!(
+        fake.calls(),
+        [
+            Call::Discover(None),
+            Call::Validate(fixture_path("minimal-one-page"), Profile::PdfUa1)
+        ]
+    );
+    assert_eq!(
+        harness.state().state.status,
+        "Validated against PDF/UA-1: not compliant"
+    );
+
+    // Smoke: ⌘V without Shift is not Validate: no second run.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::V);
+    harness.run_steps(3);
+    assert_eq!(
+        fake.calls(),
+        [
+            Call::Discover(None),
+            Call::Validate(fixture_path("minimal-one-page"), Profile::PdfUa1)
+        ]
+    );
+}
+
+#[test]
+fn shift_command_v_in_a_text_field_is_left_to_the_field_and_does_not_validate() {
+    // Ctrl+Shift+V pastes plain text on Linux: while the navigator filter has the focus, the key
+    // belongs to it, so no validation starts and the rail stays on Tags.
+    let fake = FakeValidator::ready();
+    let (mut harness, _started) = one_page_app(&fake);
+    harness.state_mut().state.nav.focus_filter = true;
+    harness.run_steps(3);
+    assert!(harness.ctx.text_edit_focused(), "the filter has the focus");
+
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::V);
+    harness.run_steps(3);
+    assert_eq!(
+        (harness.state().state.nav.rail, fake.calls()),
+        (RailItem::Tags, Vec::new())
+    );
+
+    // Smoke: once the field lets the focus go, the same key validates.
+    harness.ctx.memory_mut(egui::Memory::stop_text_input);
+    harness.run_steps(2);
+    assert!(!harness.ctx.text_edit_focused(), "no field has the focus");
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::V);
+    wait_until(&mut harness, "the validation result", |s| {
+        s.document.as_ref().is_some_and(|d| d.doc.validation().is_some()) && !s.validation.is_running()
+    });
+    assert_eq!(
+        (harness.state().state.nav.rail, fake.calls()),
+        (
+            RailItem::Validation,
+            vec![
+                Call::Discover(None),
+                Call::Validate(fixture_path("minimal-one-page"), Profile::PdfUa1)
+            ]
+        )
+    );
+}
+
+#[test]
+fn without_a_menu_bar_option_command_o_compares_and_does_not_also_open() {
+    // minimal-one-page is open; the picker answers struct-rich and counts how often it is asked.
+    // Open… with a document would start a new window for the choice; Compare With… makes it B.
+    let (mut harness, started) = one_page_app(&FakeValidator::ready());
+    let asked = Rc::new(Cell::new(0));
+    harness.state_mut().state.picker = Box::new({
+        let asked = Rc::clone(&asked);
+        move || {
+            asked.set(asked.get() + 1);
+            Some(fixture_path("struct-rich"))
+        }
+    });
+
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::ALT, Key::O);
+    wait_until(&mut harness, "the comparison", |s| {
+        s.diff.is_some() && s.opening.job().is_none()
+    });
+
+    let b = harness
+        .state()
+        .state
+        .diff
+        .as_ref()
+        .map(|diff| diff.b.path.clone());
+    assert_eq!(
+        (asked.get(), shown(&harness), b),
+        (
+            1,
+            Some("minimal-one-page.pdf".to_owned()),
+            Some(fixture_path("struct-rich"))
+        )
+    );
+    assert_eq!(*started.borrow(), []);
+
+    // Smoke: ⌘O alone is Open…: the choice goes to a new window.
+    harness.key_press_modifiers(Modifiers::COMMAND, Key::O);
+    harness.run_steps(3);
+    assert_eq!(asked.get(), 2);
+    assert_eq!(*started.borrow(), [Some(fixture_path("struct-rich"))]);
+}
+
+#[test]
+fn with_a_native_menu_bar_the_zoom_and_validate_keys_are_left_to_it_but_command_plus_zooms_in() {
+    // minimal-one-page opens fitted. The menu bar owns ⌘= ⌘- ⌘0 ⌘9 and ⇧⌘V, so the window
+    // ignores them (and egui must not take them to scale the window); ⌘+ has no menu item, so
+    // the window zooms in on it itself.
+    let fake = FakeValidator::ready();
+    let (mut harness, _started) = one_page_app(&fake);
+    harness.state_mut().state.native_menu = true;
+    let (fitted, _, _) = zooms(&harness);
+
+    for (modifiers, key) in [
+        (Modifiers::COMMAND, Key::Equals),
+        (Modifiers::COMMAND, Key::Minus),
+        (Modifiers::COMMAND, Key::Num0),
+        (Modifiers::COMMAND, Key::Num9),
+        (Modifiers::COMMAND | Modifiers::SHIFT, Key::V),
+    ] {
+        assert_eq!(
+            zooms_after(&mut harness, modifiers, key),
+            (fitted, ZoomMode::Fit, 1.0),
+            "{modifiers:?} {key:?}"
+        );
+    }
+    assert_eq!(harness.state().state.nav.rail, RailItem::Tags);
+    assert_eq!(fake.calls(), []);
+
+    // Smoke: ⌘+ zooms the page in one step, menu bar or not.
+    assert_eq!(
+        zooms_after(&mut harness, Modifiers::COMMAND, Key::Plus),
+        (view::zoom_in(fitted), ZoomMode::Manual, 1.0)
+    );
+}
+
+#[test]
+fn in_an_empty_window_the_zoom_keys_change_nothing() {
+    // No document: the zoom commands need one, so every zoom key leaves the default zoom (100 %,
+    // fit) and egui's scale of the window alone.
+    let (mut harness, started) = recorded_app();
+    assert_eq!(zooms(&harness), (1.0, ZoomMode::Fit, 1.0));
+
+    for key in [Key::Equals, Key::Plus, Key::Minus, Key::Num0, Key::Num9] {
+        assert_eq!(
+            zooms_after(&mut harness, Modifiers::COMMAND, key),
+            (1.0, ZoomMode::Fit, 1.0),
+            "{key:?}"
+        );
+    }
+
+    // Smoke: the window still shows the drop zone, and no key opened a file or a window.
+    assert!(has_label(&harness, DROP_TITLE));
+    assert_eq!((shown(&harness), started.borrow().clone()), (None, vec![]));
+}
+
 #[test]
 fn menu_commands_zoom_fit_and_validate_the_open_document() {
     let inbox = Arc::new(Inbox::default());
@@ -363,9 +602,10 @@ fn open_recent_follows_the_window_rules_and_clear_menu_empties_the_list() {
     assert_eq!(
         harness.state().state.status,
         format!(
-            "Cannot open {}: it is no longer at {}. Find it with Open file… (⌘O).",
+            "Cannot open {}: it is no longer at {}. Find it with Open file… ({}).",
             gone.file_name().unwrap().to_string_lossy(),
-            gone.display()
+            gone.display(),
+            shortcuts::text(shortcuts::OPEN)
         )
     );
 

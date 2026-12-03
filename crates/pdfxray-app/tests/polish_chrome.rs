@@ -17,8 +17,8 @@ use common::{
 use egui::{CursorIcon, Role, pos2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use pdfxray_app::PdfxrayApp;
 use pdfxray_app::center::{pick, toolbar};
+use pdfxray_app::{PdfxrayApp, shortcuts};
 use pretty_assertions::assert_eq;
 
 type App = Harness<'static, PdfxrayApp>;
@@ -583,13 +583,15 @@ fn the_zoom_tooltips_name_their_key_like_the_other_tools() {
 
     rest_on(&mut harness, readout.center());
 
+    let actual_size = shortcuts::text(shortcuts::ACTUAL_SIZE);
     let labels = all_label_texts(&harness);
-    for text in ["Actual size", "Reset the zoom to 100%", "⌘0"] {
+    for text in ["Actual size", "Reset the zoom to 100%", actual_size.as_str()] {
         assert!(labels.iter().any(|t| t == text), "{text} in {labels:?}");
     }
     let zoom_in = the(&harness, Region::Center, Role::Button, "Zoom in").rect();
     rest_on(&mut harness, zoom_in.center());
-    assert!(all_label_texts(&harness).iter().any(|t| t == "⌘="));
+    let zoom_in_key = shortcuts::text(shortcuts::ZOOM_IN);
+    assert!(all_label_texts(&harness).contains(&zoom_in_key));
 }
 
 /// Drags from `from` by `dx` points sideways, the way a hand does it.

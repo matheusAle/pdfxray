@@ -27,7 +27,7 @@ pdfxray-fixtures (tests only)        xtask (dev tasks)
 | `pdfxray-app` | egui desktop app. |
 | `pdfxray-macos` | The macOS integration that needs Objective-C: the application delegate that receives files from Finder and the Dock, and the system's recent documents. No-op stubs elsewhere. |
 | `pdfxray-fixtures` | Deterministic generator of small PDFs, each with machine-readable expected facts. |
-| `xtask` | Corpus fetch/verify, vendored-corpus integrity, PDFium fetch, the macOS bundle and the app icon. |
+| `xtask` | Corpus fetch/verify, vendored-corpus integrity, PDFium fetch, the release bundle (the macOS app, or the Linux `.tar.gz`, for the host) and the app icon. |
 
 ## The app and the operating system
 
@@ -49,6 +49,14 @@ and is emptied at the start of the next frame, so what arrives before the first 
 lost. The native menu bar (macOS only) is built with `muda`, with winit's default menu switched
 off; its item ids map to one `MenuCommand` enum (`commands.rs`), the single place that carries
 commands out, shared with the keys the window handles itself where there is no menu bar.
+
+Keys are defined once, in `shortcuts.rs`: `MenuCommand::shortcut` gives each command its
+`KeyboardShortcut`, the macOS menu derives its accelerators from it, and off macOS
+`shell/keys.rs` consumes every one of them in the window (most modifiers first, since a shortcut
+ignores an extra Shift or Alt). egui's own keyboard zoom is off, so ⌘= ⌘- ⌘0 reach the page zoom
+instead of scaling the whole UI. Labels come from `shortcuts::text`, written for the platform the
+binary was built for (`⌘O` on macOS, `Ctrl+O` elsewhere); not from `Context::os`, which the
+`egui_kittest` harness pins to Linux.
 
 ### Unsafe code
 
@@ -186,5 +194,5 @@ Every inspectable thing has a `NodeId` with a stable string form, used by the CL
 | Integration | `crates/*/tests`, checked against fixture facts |
 | Corpus | 38 vendored veraPDF files (CC BY 4.0) always; 33 fetched files (`cargo xtask corpus fetch`) when present. The fetched tier is not committed, so a run without it is a smaller run: `PDFXRAY_CORPUS=required` turns its absence into a failure instead of a note |
 | Visual | PNG baselines in `crates/pdfxray-render/tests/snapshots` |
-| UI / e2e | `egui_kittest` snapshots and flows in `crates/pdfxray-app/tests` |
+| UI / e2e | `egui_kittest` snapshots and flows in `crates/pdfxray-app/tests`. The PNG baselines are macOS renders: off macOS the title bar leaves no room for the traffic lights, so every window snapshot differs there. Linux CI runs clippy on every target, the tests of every other crate and the app's unit tests |
 | External tools | veraPDF (`PDFXRAY_VERAPDF=required`), PDFium (`PDFXRAY_PDFIUM=required`) |

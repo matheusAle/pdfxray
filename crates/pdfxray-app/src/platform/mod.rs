@@ -2,8 +2,8 @@
 //! With…", the Dock) and menu bar commands. They arrive on the main thread between frames, are
 //! queued in the [`Inbox`], wake the UI, and are taken in at the start of the next frame.
 //!
-//! [`macos`] builds the native menu bar and connects the open handler of `pdfxray-macos`;
-//! [`updater`] decides which of the window processes runs the updater.
+//! `macos` builds the native menu bar and connects the open handler of `pdfxray-macos`;
+//! `updater` decides which of the window processes runs the updater.
 
 #[cfg(target_os = "macos")]
 pub mod macos;

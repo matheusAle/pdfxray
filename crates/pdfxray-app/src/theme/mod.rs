@@ -15,6 +15,9 @@ pub fn install(ctx: &Context) {
     ctx.set_theme(ThemePreference::Dark);
     fonts::install(ctx);
     style::install(ctx);
+    // The zoom keys zoom the page (`MenuCommand`). egui would scale the whole UI on any zoom key
+    // the app leaves unconsumed (⌘+ before, ⌘= and the others behind a native menu).
+    ctx.options_mut(|options| options.zoom_with_keyboard = false);
     // Reads the macOS setting once, here, so no frame pays for it.
     motion::reduce_motion();
     egui_extras::install_image_loaders(ctx);

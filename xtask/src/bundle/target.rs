@@ -1,41 +1,75 @@
-//! Which CPU architectures a bundle is built for.
+//! Which operating system and CPU architectures a bundle is built for.
 
 use anyhow::{Result, bail};
 use clap::ValueEnum;
 
-/// A macOS CPU architecture.
+/// The operating system a bundle is for: always the one running xtask (no cross-OS builds).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Os {
+    /// macOS: the signed `.app`, the zip and the disk image.
+    MacOs,
+    /// Linux (glibc): the CLI and the app in a `.tar.gz`.
+    Linux,
+}
+
+impl Os {
+    /// The operating system running xtask.
+    pub fn host() -> Result<Self> {
+        Self::from_const(std::env::consts::OS)
+    }
+
+    fn from_const(os: &str) -> Result<Self> {
+        match os {
+            "macos" => Ok(Self::MacOs),
+            "linux" => Ok(Self::Linux),
+            _ => bail!("`bundle` runs on macOS or Linux (this host is {os})"),
+        }
+    }
+
+    /// The `<os>` part of the release name.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::MacOs => "macos",
+            Self::Linux => "linux",
+        }
+    }
+}
+
+/// A CPU architecture.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Arch {
-    /// Apple Silicon.
+    /// Apple Silicon, or 64-bit ARM on Linux.
     Aarch64,
-    /// Intel.
+    /// Intel or AMD 64-bit.
     X86_64,
 }
 
 impl Arch {
-    /// Rust target triple.
-    pub const fn triple(self) -> &'static str {
-        match self {
-            Self::Aarch64 => "aarch64-apple-darwin",
-            Self::X86_64 => "x86_64-apple-darwin",
+    /// Rust target triple on `os`.
+    pub const fn triple(self, os: Os) -> &'static str {
+        match (self, os) {
+            (Self::Aarch64, Os::MacOs) => "aarch64-apple-darwin",
+            (Self::X86_64, Os::MacOs) => "x86_64-apple-darwin",
+            (Self::Aarch64, Os::Linux) => "aarch64-unknown-linux-gnu",
+            (Self::X86_64, Os::Linux) => "x86_64-unknown-linux-gnu",
         }
     }
 
     /// The architecture of the machine running xtask.
     pub fn host() -> Result<Self> {
-        Self::from_consts(std::env::consts::OS, std::env::consts::ARCH)
+        Self::from_const(std::env::consts::ARCH)
     }
 
-    fn from_consts(os: &str, arch: &str) -> Result<Self> {
-        match (os, arch) {
-            ("macos", "aarch64") => Ok(Self::Aarch64),
-            ("macos", "x86_64") => Ok(Self::X86_64),
-            _ => bail!("`bundle` builds macOS apps and must run on macOS (this host is {os}/{arch})"),
+    fn from_const(arch: &str) -> Result<Self> {
+        match arch {
+            "aarch64" => Ok(Self::Aarch64),
+            "x86_64" => Ok(Self::X86_64),
+            _ => bail!("`bundle` builds for aarch64 or x86_64 (this host is {arch})"),
         }
     }
 }
 
-/// The `--target` argument.
+/// The `--target` argument (macOS only; Linux builds for the host).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum TargetArg {
     /// Apple Silicon only.
@@ -120,20 +154,41 @@ mod tests {
 
     #[test]
     fn triples_and_labels() {
-        assert_eq!(Arch::Aarch64.triple(), "aarch64-apple-darwin");
-        assert_eq!(Arch::X86_64.triple(), "x86_64-apple-darwin");
+        let triples: Vec<_> = [Os::MacOs, Os::Linux]
+            .into_iter()
+            .flat_map(|os| [Arch::Aarch64, Arch::X86_64].map(|arch| arch.triple(os)))
+            .collect();
+        assert_eq!(
+            triples,
+            [
+                "aarch64-apple-darwin",
+                "x86_64-apple-darwin",
+                "aarch64-unknown-linux-gnu",
+                "x86_64-unknown-linux-gnu"
+            ]
+        );
+        assert_eq!((Os::MacOs.label(), Os::Linux.label()), ("macos", "linux"));
         assert_eq!(Target::Universal.label(), "universal");
         assert_eq!(Target::Single(Arch::Aarch64).label(), "aarch64");
         assert_eq!(Target::Single(Arch::X86_64).label(), "x86_64");
     }
 
     #[test]
-    fn non_macos_hosts_are_refused() {
-        assert_eq!(Arch::from_consts("macos", "aarch64").expect("arm"), Arch::Aarch64);
-        assert_eq!(Arch::from_consts("macos", "x86_64").expect("intel"), Arch::X86_64);
-        let err = Arch::from_consts("linux", "x86_64").expect_err("linux");
-        assert!(err.to_string().contains("must run on macOS"), "{err}");
-        assert!(Arch::from_consts("macos", "riscv64").is_err());
+    fn macos_and_linux_hosts_are_accepted_others_refused() {
+        assert_eq!(Os::from_const("macos").expect("mac"), Os::MacOs);
+        assert_eq!(Os::from_const("linux").expect("linux"), Os::Linux);
+        let err = Os::from_const("windows").expect_err("windows");
+        assert_eq!(
+            err.to_string(),
+            "`bundle` runs on macOS or Linux (this host is windows)"
+        );
+        assert_eq!(Arch::from_const("aarch64").expect("arm"), Arch::Aarch64);
+        assert_eq!(Arch::from_const("x86_64").expect("intel"), Arch::X86_64);
+        let err = Arch::from_const("riscv64").expect_err("riscv");
+        assert_eq!(
+            err.to_string(),
+            "`bundle` builds for aarch64 or x86_64 (this host is riscv64)"
+        );
     }
 
     #[test]

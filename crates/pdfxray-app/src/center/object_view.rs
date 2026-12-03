@@ -10,6 +10,7 @@ use egui::{Align, Frame, Label, Layout, Margin, Rect, RichText, Sense, Ui, UiBui
 
 use crate::components::{Chip, Icon, Segment, Tone, ToolButton, segmented, segmented_width, tooltip};
 use crate::object_facts::{ObjectFacts, human_bytes};
+use crate::shortcuts;
 use crate::state::{AppState, ObjectMode};
 use crate::theme::{fonts, tokens};
 
@@ -122,8 +123,8 @@ fn history_buttons(ui: &mut Ui, state: &mut AppState) {
         })
         .inner;
     let (went_back, went_forward) = (back.clicked(), forward.clicked());
-    tooltip::with_shortcut(back, "Back", "⌘[");
-    tooltip::with_shortcut(forward, "Forward", "⌘]");
+    tooltip::with_shortcut(back, "Back", &shortcuts::text(shortcuts::BACK));
+    tooltip::with_shortcut(forward, "Forward", &shortcuts::text(shortcuts::FORWARD));
     if went_back {
         state.history_back();
     }

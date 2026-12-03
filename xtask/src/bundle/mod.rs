@@ -1,6 +1,7 @@
-//! `bundle`: builds, signs, notarizes and zips the macOS release.
+//! `bundle`: builds the release of the host's operating system.
 //!
-//! Output below `<target dir>/bundle/`:
+//! On Linux it builds the CLI and the app into a `.tar.gz` (see [`linux`]). On macOS it builds,
+//! signs, notarizes and zips the app; output below `<target dir>/bundle/`:
 //!
 //! ```text
 //! pdfxray.app                              the signed (and, with --notarize, stapled) app
@@ -20,6 +21,7 @@ pub mod build;
 pub mod cmd;
 pub mod dmg;
 pub mod layout;
+pub mod linux;
 pub mod plist;
 pub mod sign;
 pub mod sparkle;
@@ -37,7 +39,7 @@ use anyhow::{Context, Result};
 use self::build::{APP, CLI};
 use self::layout::{APP_DIR, AppContents, CLI_BINARY, ReleaseFiles, THIRD_PARTY_FILE};
 use self::sign::{Identity, NotaryAuth};
-use self::target::{Arch, Target};
+use self::target::{Os, Target};
 use self::version::Version;
 use crate::cli::BundleArgs;
 use crate::hash::sha256_file;
@@ -63,9 +65,16 @@ pub fn resolve_version(requested: Option<&str>, workspace: &str) -> Result<Versi
     Ok(version)
 }
 
-/// Runs `cargo xtask bundle`.
+/// Runs `cargo xtask bundle` for the host's operating system.
 pub fn bundle_cmd(root: &Path, args: &BundleArgs, out: &mut dyn Write) -> Result<()> {
-    Arch::host()?;
+    match Os::host()? {
+        Os::MacOs => bundle_macos(root, args, out),
+        Os::Linux => linux::bundle(root, args, out),
+    }
+}
+
+/// The macOS release: the signed app, the zip and, with `--dmg`, the disk image.
+fn bundle_macos(root: &Path, args: &BundleArgs, out: &mut dyn Write) -> Result<()> {
     let target = Target::select(args.target)?;
     let version = resolve_version(args.version.as_deref(), env!("CARGO_PKG_VERSION"))?;
     let identity = args
@@ -93,24 +102,30 @@ pub fn bundle_cmd(root: &Path, args: &BundleArgs, out: &mut dyn Write) -> Result
         Identity::AdHoc => None,
     };
 
-    let release = layout::release_name(&version, target);
+    let release = layout::release_name(&version, Os::MacOs, target);
     writeln!(out, "bundling {release} ({})", describe(&identity, auth.as_ref()))?;
 
-    let documents = metadata(root, target)?;
+    let documents = metadata(root, Os::MacOs, target)?;
     let target_dir = documents[0].target_directory.clone();
     let bundle_dir = paths::bundle_dir(&target_dir);
     let bin_dir = bundle_dir.join("bin");
     fs::create_dir_all(&bundle_dir).with_context(|| format!("cannot create {}", bundle_dir.display()))?;
 
     writeln!(out, "building the app and the CLI in release mode")?;
-    let app_exe = build::build(&target_dir, &bin_dir, APP, target)?;
-    let cli_exe = build::build(&target_dir, &bin_dir, CLI, target)?;
+    let app_exe = build::build(&target_dir, &bin_dir, APP, Os::MacOs, target)?;
+    let cli_exe = build::build(&target_dir, &bin_dir, CLI, Os::MacOs, target)?;
 
     let third_party = bundle_dir.join(THIRD_PARTY_FILE);
     let entries = thirdparty::collect(&documents)?;
-    fs::write(&third_party, thirdparty::render(&entries))
+    let fonts = thirdparty::fonts(&paths::fonts_dir(root))?;
+    fs::write(&third_party, thirdparty::render(&entries, &fonts))
         .with_context(|| format!("cannot write {}", third_party.display()))?;
-    writeln!(out, "third-party notice: {} crates", entries.len())?;
+    writeln!(
+        out,
+        "third-party notice: {} crates, {} fonts",
+        entries.len(),
+        fonts.len()
+    )?;
 
     let entitlements = bundle_dir.join("entitlements.plist");
     fs::write(&entitlements, plist::entitlements_plist())
@@ -239,13 +254,15 @@ fn describe(identity: &Identity, auth: Option<&NotaryAuth>) -> &'static str {
     }
 }
 
-/// `cargo metadata` for each architecture of `target` (the dependency graph differs by platform).
-fn metadata(root: &Path, target: Target) -> Result<Vec<thirdparty::Metadata>> {
+/// `cargo metadata` for each architecture of `target` on `os` (the dependency graph differs by
+/// platform).
+fn metadata(root: &Path, os: Os, target: Target) -> Result<Vec<thirdparty::Metadata>> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     target
         .arches()
         .into_iter()
         .map(|arch| {
+            let triple = arch.triple(os);
             let json = cmd::output(
                 Command::new(&cargo)
                     .args([
@@ -255,10 +272,10 @@ fn metadata(root: &Path, target: Target) -> Result<Vec<thirdparty::Metadata>> {
                         "--locked",
                         "--filter-platform",
                     ])
-                    .arg(arch.triple())
+                    .arg(triple)
                     .current_dir(root),
             )
-            .with_context(|| format!("`cargo metadata` failed for {}", arch.triple()))?;
+            .with_context(|| format!("`cargo metadata` failed for {triple}"))?;
             thirdparty::Metadata::parse(json.as_bytes())
         })
         .collect()

@@ -3,12 +3,14 @@
 //! Every command has a stable id ([`MenuCommand::id`]), which the native menu bar (macOS) gives
 //! its item; a click comes back as that id and [`MenuCommand::from_id`] turns it into the command.
 //! [`MenuCommand::apply`] is the one place that carries a command out, for the menu bar and for
-//! the keys the window handles itself where there is no menu bar.
+//! the keys the window handles itself where there is no menu bar; [`MenuCommand::shortcut`] is
+//! the one place that gives a command its key, for both.
 
 use std::path::{Path, PathBuf};
 
-use egui::{Context, OpenUrl, ViewportCommand};
+use egui::{Context, KeyboardShortcut, OpenUrl, ViewportCommand};
 
+use crate::shortcuts;
 use crate::state::AppState;
 
 /// A command of the menu bar.
@@ -82,6 +84,24 @@ impl MenuCommand {
         fixed.to_owned()
     }
 
+    /// The key of the command, the same in the menu bar and where the window handles it itself;
+    /// `None` for the commands without one.
+    pub const fn shortcut(self) -> Option<KeyboardShortcut> {
+        match self {
+            Self::NewWindow => Some(shortcuts::NEW_WINDOW),
+            Self::Open => Some(shortcuts::OPEN),
+            Self::CompareWith => Some(shortcuts::COMPARE_WITH),
+            Self::Reload => Some(shortcuts::RELOAD),
+            Self::CloseWindow => Some(shortcuts::CLOSE_WINDOW),
+            Self::Validate => Some(shortcuts::VALIDATE),
+            Self::ZoomIn => Some(shortcuts::ZOOM_IN),
+            Self::ZoomOut => Some(shortcuts::ZOOM_OUT),
+            Self::ActualSize => Some(shortcuts::ACTUAL_SIZE),
+            Self::FitPage => Some(shortcuts::FIT_PAGE),
+            Self::OpenRecent(_) | Self::ClearRecent | Self::UserGuide => None,
+        }
+    }
+
     /// The command of the menu item with this id; `None` for an id that is not a command (the
     /// predefined items, such as Quit, act by themselves).
     pub fn from_id(id: &str) -> Option<Self> {
@@ -144,9 +164,10 @@ fn open_recent(state: &mut AppState, index: usize) {
     } else {
         // The error says where to go next: the file was moved, so it is found again by hand.
         state.status = format!(
-            "Cannot open {}: it is no longer at {}. Find it with Open file… (⌘O).",
+            "Cannot open {}: it is no longer at {}. Find it with Open file… ({}).",
             recent.name,
-            recent.path.display()
+            recent.path.display(),
+            shortcuts::text(shortcuts::OPEN)
         );
     }
 }

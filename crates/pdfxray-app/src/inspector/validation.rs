@@ -8,6 +8,7 @@ use pdfxray_core::{Document, NodeId, ValidationFinding};
 use super::{Action, header};
 use crate::components::{Icon, PropRow, ToolButton, context_menu, section, tooltip};
 use crate::findings;
+use crate::shortcuts;
 use crate::state::{AppState, RailItem};
 use crate::theme::{fonts, tokens};
 
@@ -375,7 +376,7 @@ pub(super) fn footer(ui: &mut Ui, state: &mut AppState, index: u32) {
         if previous.clicked() {
             state.step_finding(-1);
         }
-        tooltip::with_shortcut(previous, "Previous finding", "⌘[");
+        tooltip::with_shortcut(previous, "Previous finding", &shortcuts::text(shortcuts::BACK));
         let docs = ToolButton::new(RULE_DOCS_LABEL).icon(Icon::Help).show(ui);
         if docs.clicked() {
             ui.ctx()
@@ -390,7 +391,7 @@ pub(super) fn footer(ui: &mut Ui, state: &mut AppState, index: u32) {
             if next.clicked() {
                 state.step_finding(1);
             }
-            tooltip::with_shortcut(next, "Next finding", "⌘]");
+            tooltip::with_shortcut(next, "Next finding", &shortcuts::text(shortcuts::FORWARD));
         });
     });
 }

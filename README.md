@@ -28,7 +28,7 @@ See the [user guide](docs/user-guide.md) and the [architecture](docs/architectur
 
 ## Status
 
-v1 for macOS. Not in v1: decryption of encrypted files (their structure is still shown),
+v1 for macOS (Apple Silicon) and Linux (x86_64 and aarch64, glibc 2.35 or newer). Not in v1: decryption of encrypted files (their structure is still shown),
 annotation / form / outline panels (planned for v1.1). Plan: [`docs/spec/pdfxray-plan.md`](docs/spec/pdfxray-plan.md).
 
 ## Layout
@@ -60,11 +60,13 @@ cargo deny check                         # licenses: no GPL/AGPL in the dependen
 cargo xtask corpus fetch && cargo xtask corpus verify   # external corpus (not committed)
 cargo xtask vendored verify              # integrity of fixtures/third_party
 PDFXRAY_VERAPDF=required cargo test -p pdfxray-verapdf  # with a real veraPDF
-cargo xtask bundle                       # target/bundle/pdfxray.app + zip (see docs/releasing.md)
+cargo xtask bundle                       # macOS: pdfxray.app + zip; Linux: .tar.gz (see docs/releasing.md)
 ```
 
 Snapshot changes are reviewed with `cargo insta review`; UI and render baselines are generated on
-macOS (`UPDATE_SNAPSHOTS=1` regenerates PNG baselines).
+macOS (`UPDATE_SNAPSHOTS=1` regenerates PNG baselines). The render baselines also hold on Linux;
+the app's window snapshots are macOS-only, so Linux CI runs the app's unit tests and every other
+crate's tests.
 
 ## License
 

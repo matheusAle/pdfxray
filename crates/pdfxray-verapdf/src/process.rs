@@ -35,6 +35,10 @@ pub(crate) enum ProcError {
 }
 
 /// Runs `cmd` to completion. `stdin` is closed, `stdout`/`stderr` are captured.
+///
+/// On timeout or cancellation only the direct child is killed. A wrapper script must therefore
+/// `exec` the program doing the work (the veraPDF launcher does): a grandchild would survive the
+/// kill and hold the output pipes open until it exits.
 pub(crate) fn run_captured(
     cmd: &mut Command,
     timeout: Duration,
@@ -106,6 +110,14 @@ mod tests {
     use pretty_assertions::assert_eq;
     use std::sync::Arc;
 
+    /// A child that runs for 30 s unless killed. Spawned directly, not through `sh -c`: dash (the
+    /// `/bin/sh` of Debian and Ubuntu) would run it as a grandchild, which the kill does not reach.
+    fn sleeper() -> Command {
+        let mut c = Command::new("sleep");
+        c.arg("30");
+        c
+    }
+
     fn sh(script: &str) -> Command {
         let mut c = Command::new("/bin/sh");
         c.arg("-c").arg(script);
@@ -144,8 +156,8 @@ mod tests {
     #[test]
     fn timeout_kills_the_child() {
         let started = Instant::now();
-        let err = run_captured(&mut sh("sleep 30"), Duration::from_millis(100), None, 16, 16)
-            .expect_err("times out");
+        let err =
+            run_captured(&mut sleeper(), Duration::from_millis(100), None, 16, 16).expect_err("times out");
         assert!(matches!(err, ProcError::Timeout), "got {err:?}");
         assert!(
             started.elapsed() < Duration::from_secs(10),
@@ -155,6 +167,7 @@ mod tests {
 
     #[test]
     fn cancel_flag_kills_the_child() {
+        let started = Instant::now();
         let flag = Arc::new(AtomicBool::new(false));
         let setter = {
             let flag = Arc::clone(&flag);
@@ -163,10 +176,14 @@ mod tests {
                 flag.store(true, Ordering::Relaxed);
             })
         };
-        let err = run_captured(&mut sh("sleep 30"), Duration::from_secs(60), Some(&flag), 16, 16)
+        let err = run_captured(&mut sleeper(), Duration::from_secs(60), Some(&flag), 16, 16)
             .expect_err("cancelled");
         let _ = setter.join();
         assert!(matches!(err, ProcError::Cancelled), "got {err:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "child was not killed promptly"
+        );
     }
 
     #[test]

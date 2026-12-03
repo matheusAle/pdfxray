@@ -71,6 +71,57 @@ jobs:
             **/*.snap.new
           if-no-files-found: ignore
 
+  # Linux (x86_64): the code behind `cfg(target_os = "macos")` and the Linux paths compile, lint
+  # and pass. The app's PNG snapshots are macOS baselines (the title bar leaves room for the
+  # traffic lights there), so the app runs its unit tests here; the full app suite runs on macOS.
+  linux:
+    name: clippy · doc · test (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            target/pdfium
+            target/verapdf-test-install
+          key: tools-${{ runner.os }}-${{ hashFiles('xtask/src/pdfium/manifest.rs', 'crates/pdfxray-verapdf/src/install.rs') }}
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy -p pdfxray-render --all-targets --features pdfium -- -D warnings
+      - name: Docs (rustdoc warnings are errors)
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --workspace --no-deps
+      - name: Fetch PDFium reference renderer (pinned, sha256-checked)
+        run: cargo xtask pdfium fetch
+      - name: Install veraPDF for the tests
+        env:
+          PDFXRAY_VERAPDF: required
+        run: cargo test -p pdfxray-verapdf
+      - name: Tests (veraPDF and PDFium required, not skipped)
+        env:
+          PDFXRAY_VERAPDF: required
+          PDFXRAY_PDFIUM: required
+        run: |
+          cargo test --workspace --exclude pdfxray-app --all-targets
+          cargo test -p pdfxray-render --features pdfium
+          cargo test -p pdfxray-app --lib
+      - name: Upload snapshot diffs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapshot-diffs-linux
+          path: |
+            **/tests/snapshots/**/*.diff.png
+            **/tests/snapshots/**/*.new.png
+            **/*.snap.new
+          if-no-files-found: ignore
+
   # The timing and memory budgets are `#[ignore]`d in the test job: they mean nothing in a debug
   # build or next to other tests. Here they run in release, one test at a time, so a slower open,
   # a quadratic query or a second copy of an open document fails CI instead of going unnoticed.

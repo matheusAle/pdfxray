@@ -89,7 +89,11 @@ impl DrawerTab {
     pub const fn hint(self) -> Option<&'static str> {
         match self {
             Self::References => Some("what this object points to, and what points to it"),
-            Self::PaintOrder => Some("← → step · ⇧ next visible change"),
+            Self::PaintOrder => Some(if cfg!(target_os = "macos") {
+                "← → step · ⇧ next visible change"
+            } else {
+                "← → step · Shift next visible change"
+            }),
             _ => None,
         }
     }

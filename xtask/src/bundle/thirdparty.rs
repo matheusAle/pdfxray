@@ -2,7 +2,8 @@
 //!
 //! The list comes from `cargo metadata`: the normal (non-dev, non-build) dependency closure of the
 //! shipped binaries for each target triple, minus the workspace's own crates. Each crate's license
-//! expression is listed, followed by the distinct license texts found in the crate sources.
+//! expression is listed, followed by the distinct license texts found in the crate sources, then
+//! the fonts compiled into the app with their licence (`assets/fonts/<Family>-OFL.txt`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
@@ -180,8 +181,45 @@ fn license_texts(dir: &Path, license_file: Option<&str>) -> Vec<String> {
     texts
 }
 
-/// Renders the notice for `entries`.
-pub fn render(entries: &[Entry]) -> String {
+/// A font family compiled into the app, with its licence text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Font {
+    /// Family name, from the licence file name (`Inter` for `Inter-OFL.txt`).
+    pub family: String,
+    /// The licence text.
+    pub licence: String,
+}
+
+/// Suffix of the licence file of each font family in `assets/fonts`.
+const FONT_LICENCE_SUFFIX: &str = "-OFL.txt";
+
+/// The font families in `fonts_dir` (`assets/fonts`), by family name.
+pub fn fonts(fonts_dir: &Path) -> Result<Vec<Font>> {
+    let read = fs::read_dir(fonts_dir).with_context(|| format!("cannot read {}", fonts_dir.display()))?;
+    let mut fonts = Vec::new();
+    for entry in read {
+        let path = entry
+            .with_context(|| format!("cannot read {}", fonts_dir.display()))?
+            .path();
+        let Some(family) = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(FONT_LICENCE_SUFFIX))
+        else {
+            continue;
+        };
+        let licence = fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+        fonts.push(Font {
+            family: family.to_owned(),
+            licence: licence.trim().to_owned(),
+        });
+    }
+    fonts.sort_by(|a, b| a.family.cmp(&b.family));
+    Ok(fonts)
+}
+
+/// Renders the notice for the crates `entries` and the `fonts`.
+pub fn render(entries: &[Entry], fonts: &[Font]) -> String {
     let mut out = String::new();
     out.push_str(
         "pdfxray third-party notices\n\
@@ -218,6 +256,10 @@ pub fn render(entries: &[Entry]) -> String {
     let _ = writeln!(out, "\nLicense texts ({})\n------------", texts.len());
     for (text, users) in texts {
         let _ = write!(out, "\n=== Used by: {}\n\n{text}\n", users.join(", "));
+    }
+    let _ = writeln!(out, "\nFonts ({})\n-----", fonts.len());
+    for font in fonts {
+        let _ = write!(out, "\n=== {}\n\n{}\n", font.family, font.licence);
     }
     out
 }
@@ -359,7 +401,11 @@ mod tests {
         let tmp = TempDir::new("tp-render");
         write_sources(&tmp);
         let doc = Metadata::parse(sample(tmp.path()).as_bytes()).expect("parse");
-        let text = render(&collect(&[doc]).expect("collect"));
+        let fonts = [Font {
+            family: "Inter".to_owned(),
+            licence: "OFL text".to_owned(),
+        }];
+        let text = render(&collect(&[doc]).expect("collect"), &fonts);
 
         assert!(text.contains("Crates (4)"), "{text}");
         assert!(text.contains("dep-a 1.0.0  [MIT OR Apache-2.0]  https://example.com/a\n"));
@@ -373,10 +419,39 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("=== Used by: dep-c 0.3.0\n\nCustom terms\n"));
+        assert!(
+            text.ends_with("\nFonts (1)\n-----\n\n=== Inter\n\nOFL text\n"),
+            "{text}"
+        );
         // workspace and dev-only crates never appear
         for absent in ["pdfxray-core", "dev-only", "build-only", "unreachable"] {
             assert!(!text.contains(absent), "{absent} leaked into the notice");
         }
+    }
+
+    #[test]
+    fn fonts_are_read_from_their_licence_files_by_family() {
+        let tmp = TempDir::new("tp-fonts");
+        tmp.write("fonts/JetBrainsMono-OFL.txt", b"  mono licence\n");
+        tmp.write("fonts/Inter-OFL.txt", b"inter licence");
+        tmp.write("fonts/Inter-Regular.ttf", b"glyphs");
+        tmp.write("fonts/SOURCES.md", b"where they come from");
+        let fonts = fonts(&tmp.path().join("fonts")).expect("fonts");
+        assert_eq!(
+            fonts,
+            [
+                Font {
+                    family: "Inter".to_owned(),
+                    licence: "inter licence".to_owned()
+                },
+                Font {
+                    family: "JetBrainsMono".to_owned(),
+                    licence: "mono licence".to_owned()
+                },
+            ]
+        );
+        // Smoke: a missing directory is an error, not an empty list.
+        assert!(super::fonts(&tmp.path().join("nowhere")).is_err());
     }
 
     #[test]

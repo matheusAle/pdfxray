@@ -11,6 +11,7 @@ use super::card;
 use crate::brand;
 use crate::components::{Chip, Icon, Tone, ToolButton, focus, tooltip};
 use crate::recents::{Recent, folder_text, relative_time};
+use crate::shortcuts;
 use crate::state::{AppState, describe};
 use crate::theme::{fonts, tokens};
 
@@ -111,10 +112,11 @@ fn drop_zone(ui: &mut Ui, state: &mut AppState) {
             );
             ui.add_space(20.0);
             let sample = ToolButton::new(SAMPLE_LABEL).icon(Icon::Flask).secondary();
+            let open_key = shortcuts::text(shortcuts::OPEN);
             let open = ToolButton::new(OPEN_FILE_LABEL)
                 .icon(Icon::Open)
                 .primary()
-                .hint("⌘O");
+                .hint(&open_key);
             // The two buttons side by side, centred as a pair.
             let pair = open.width(ui) + sample.width(ui) + 8.0;
             ui.horizontal(|ui| {
@@ -124,7 +126,7 @@ fn drop_zone(ui: &mut Ui, state: &mut AppState) {
                 if open.clicked() {
                     state.request_open();
                 }
-                tooltip::with_shortcut(open, "Choose a PDF", "⌘O");
+                tooltip::with_shortcut(open, "Choose a PDF", &open_key);
                 let sample = sample.show(ui);
                 if sample.clicked() {
                     state.open_sample();

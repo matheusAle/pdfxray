@@ -45,6 +45,7 @@ pub mod recents;
 pub mod roles;
 pub mod selection;
 pub mod shell;
+pub mod shortcuts;
 pub mod state;
 pub mod states;
 pub mod stepper;

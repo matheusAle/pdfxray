@@ -11,6 +11,7 @@ use common::{Region, app, is_selected, nodes_in, open_fixture, texts_in, the};
 use egui::{Key, Modifiers, Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use pdfxray_app::shortcuts;
 use pdfxray_app::theme::tokens;
 use pdfxray_app::{OrderSource, PdfxrayApp, ViewTool};
 use pdfxray_core::NodeId;
@@ -203,7 +204,8 @@ fn the_menu_lists_every_mode_with_its_icon_row_and_key_and_marks_the_ones_that_a
     assert_eq!(items, ["X-ray", "Paint order", "Clip", "Alpha"]);
     // Each name has its key beside it as a keycap.
     let labels = texts_in(&harness, Region::Center, Role::Label);
-    for key in ["X", "P", "C", "A", "⇧T", "L", "R"] {
+    let all_boxes = shortcuts::text(shortcuts::ALL_BOXES);
+    for key in ["X", "P", "C", "A", all_boxes.as_str(), "L", "R"] {
         assert!(labels.contains(&key.to_owned()), "{key} in {labels:?}");
     }
     // Only Alpha is lit.

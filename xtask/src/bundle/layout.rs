@@ -9,7 +9,7 @@ use anyhow::{Context, Result};
 
 use super::cmd;
 use super::plist::{APP_EXECUTABLE, APP_NAME, ICON_NAME};
-use super::target::Target;
+use super::target::{Os, Target};
 use super::version::Version;
 
 /// File name of the `.app` directory.
@@ -18,10 +18,10 @@ pub const APP_DIR: &str = "pdfxray.app";
 /// Name of the CLI binary (the Cargo binary of `pdfxray-cli`).
 pub const CLI_BINARY: &str = "pdfxray";
 
-/// Name of the folder inside the zip, and the zip without extension:
-/// `pdfxray-<version>-macos-<arch>`.
-pub fn release_name(version: &Version, target: Target) -> String {
-    format!("{APP_NAME}-{version}-macos-{}", target.label())
+/// Name of the folder inside the archive, and the archive without extension:
+/// `pdfxray-<version>-<os>-<arch>`.
+pub fn release_name(version: &Version, os: Os, target: Target) -> String {
+    format!("{APP_NAME}-{version}-{}-{}", os.label(), target.label())
 }
 
 /// Everything that goes into the `.app`.
@@ -145,16 +145,24 @@ mod tests {
     fn release_names_follow_version_and_target() {
         let v = Version::parse("1.2.3-rc.1").expect("version");
         assert_eq!(
-            release_name(&v, Target::Universal),
+            release_name(&v, Os::MacOs, Target::Universal),
             "pdfxray-1.2.3-rc.1-macos-universal"
         );
         assert_eq!(
-            release_name(&v, Target::Single(Arch::Aarch64)),
+            release_name(&v, Os::MacOs, Target::Single(Arch::Aarch64)),
             "pdfxray-1.2.3-rc.1-macos-aarch64"
         );
         assert_eq!(
-            release_name(&Version::parse("0.1.0").expect("v"), Target::Single(Arch::X86_64)),
+            release_name(
+                &Version::parse("0.1.0").expect("v"),
+                Os::MacOs,
+                Target::Single(Arch::X86_64)
+            ),
             "pdfxray-0.1.0-macos-x86_64"
+        );
+        assert_eq!(
+            release_name(&v, Os::Linux, Target::Single(Arch::X86_64)),
+            "pdfxray-1.2.3-rc.1-linux-x86_64"
         );
     }
 
@@ -195,6 +203,8 @@ mod tests {
         }
     }
 
+    // `ditto` and `unzip -Z1` are macOS tools; Linux ships a `.tar.gz` (`bundle::linux`).
+    #[cfg(target_os = "macos")]
     #[test]
     fn stages_and_zips_the_release_folder() {
         let tmp = TempDir::new("layout-stage");

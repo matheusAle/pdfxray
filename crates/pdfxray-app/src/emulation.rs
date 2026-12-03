@@ -24,8 +24,12 @@ pub const DPI_RANGE: std::ops::RangeInclusive<u32> = 48..=480;
 /// The pixels a side of the screen can have.
 pub const SIDE_RANGE: std::ops::RangeInclusive<u32> = 320..=16_384;
 
-/// What the status bar says while pages are drawn on this Mac's own pixels.
-pub const OFF_TEXT: &str = "Mac display";
+/// What the status bar says while pages are drawn on this screen's own pixels.
+pub const OFF_TEXT: &str = if cfg!(target_os = "macos") {
+    "Mac display"
+} else {
+    "This display"
+};
 
 /// The emulated screen's settings, and whether pages are drawn on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

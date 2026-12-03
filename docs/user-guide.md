@@ -1,5 +1,8 @@
 # pdfxray user guide
 
+The keys in this guide are the macOS ones. On Linux, ⌘ is Ctrl and ⌥ is Alt: ⌘O is Ctrl+O and
+⇧⌘V is Ctrl+Shift+V (see [Using pdfxray on Linux](#using-pdfxray-on-linux)).
+
 ## The window
 
 | Area | What it shows |
@@ -173,8 +176,8 @@ fold into chips when there is no room beside the page.
 ## Windows viewers and screens
 
 A page is drawn on this Mac's pixels at the canvas zoom. To see it as someone on Windows does,
-click the display item in the status bar (*Mac display*) and turn on **Emulate a Windows
-screen**:
+click the display item in the status bar (*Mac display*; *This display* on Linux) and turn on
+**Emulate a Windows screen**:
 
 * **Viewer**: *Chrome* or *Edge* (both draw with PDFium), *Acrobat* (Adobe's engine), or
   *pdfxray* (its own rounding, on the emulated pixels).
@@ -327,7 +330,7 @@ does the same. A press while pdfxray is still looking for veraPDF starts the run
 found. veraPDF runs
 as a separate Java process (Java 11+). If it is not installed, the tab offers a one-time
 download of the pinned release (about 34 MB, checksum verified) into
-`~/Library/Application Support/pdfxray/verapdf`. If the download fails, the tab says why and
+`~/Library/Application Support/pdfxray/verapdf` (`~/.local/share/pdfxray/verapdf` on Linux). If the download fails, the tab says why and
 offers it again; a veraPDF you installed yourself can be given in the **veraPDF path** field.
 Clicking a finding selects the node it concerns. Three tiles above the findings each name what
 they count: *9 checks failed* · *3 rules failed* · *1,284 checks passed*.
@@ -373,8 +376,44 @@ Apple menu › **Recent Items**.
 There is no Edit menu on purpose: copying and pasting work with the usual keys inside pdfxray's
 own fields and lists, and an Edit menu would take those keys away from them.
 
-On Windows and Linux the same shortcuts use Ctrl: Ctrl+N opens a new window, Ctrl+O opens a file
-(in a new window when this one shows a document), Ctrl+W closes the window. There is no menu bar.
+## Using pdfxray on Linux
+
+**Installing.** Every release has an archive for x86_64 and one for aarch64 (ARM): the newest is
+at `https://dl.pdfxray.app/latest/pdfxray-linux-x86_64.tar.gz` (or `…-aarch64.tar.gz`), and every
+release's is on GitHub as `pdfxray-<version>-linux-<arch>.tar.gz`. They run on Linux with glibc
+2.35 or newer: Ubuntu 22.04, Debian 12, Fedora 36 and later. The archive holds the command line
+`pdfxray`, the app `pdfxray-app`, a menu entry and the icon. To install them for your user
+(`uname -m` names your architecture):
+
+```sh
+curl -fLO https://dl.pdfxray.app/latest/pdfxray-linux-x86_64.tar.gz
+tar -xzf pdfxray-linux-x86_64.tar.gz -C ~/.local --strip-components=1
+update-desktop-database ~/.local/share/applications
+```
+
+`~/.local/bin` must be on your `PATH`. pdfxray then appears in the application menu and under
+**Open With** for PDFs, and `pdfxray-app file.pdf` opens a file from a terminal. There are no
+automatic updates: to update, unpack the next release the same way, over the old one.
+
+**What the app needs.** An X11 or Wayland desktop. **Open file…** shows the desktop's file chooser
+through xdg-desktop-portal, or through `zenity` where there is no portal; without either, open
+files from a terminal or drop them on the window. Validation needs Java 11 or newer, as on macOS.
+
+**Windows and keys.** As on macOS, each document has its own window and its own process. There is
+no menu bar: the keys of the macOS File and View menus work in the window, with Ctrl for ⌘ and
+Alt for ⌥.
+
+| Key | Does |
+|-----|------|
+| Ctrl+N | New window |
+| Ctrl+O | Open a file (in a new window when this one shows a document) |
+| Ctrl+Alt+O | Compare with another file |
+| Ctrl+R | Reload the file (B in a comparison) |
+| Ctrl+W · Ctrl+Q | Close the window |
+| Ctrl+Shift+V | Validate |
+| Ctrl+= (or Ctrl++) · Ctrl+- · Ctrl+0 · Ctrl+9 | Zoom in, zoom out, actual size, fit page |
+
+Tooltips and menus in the app show the keys this way.
 
 ## Comparing two files
 
@@ -435,6 +474,9 @@ pdfxray v1 shows the structure of encrypted files (objects, xref, pages and boxe
 `/Encrypt` dictionary) but does not decrypt, render or interpret their content.
 
 ## Command line
+
+The command line is `pdfxray`: inside the app on macOS (`pdfxray.app/Contents/MacOS/pdfxray`, and
+next to the app in the release zip), in `bin/` of the Linux archive.
 
 Every view is available as JSON:
 

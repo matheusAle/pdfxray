@@ -48,6 +48,19 @@ fn launched(a: &Path, b: &Path) -> Harness<'static, PdfxrayApp> {
     harness
 }
 
+/// Steps until the canvas shows the button `label`: a banner that waits on the drawing thread's
+/// answer, which a fixed number of frames does not always see on a loaded machine.
+fn wait_for_button(harness: &mut Harness<'_, PdfxrayApp>, label: &str) {
+    for _ in 0..600 {
+        harness.step();
+        if buttons_in(harness, Region::Center).iter().any(|b| b == label) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("timed out waiting for the {label} button");
+}
+
 /// Runs until no file is opening, the pairing is done and the canvas shows its picture. A frame
 /// runs first, so what the last input changed has been asked for.
 fn settle(harness: &mut Harness<'_, PdfxrayApp>) {
@@ -712,7 +725,7 @@ fn two_files_that_share_nothing_are_compared_page_by_page_by_number() {
     // Overlaid, once B is scaled to A's page: the pages differ in size, and nothing is scaled
     // without asking.
     the(&harness, Region::Center, Role::Button, "Overlay").click();
-    harness.run_steps(4);
+    wait_for_button(&mut harness, SCALE_B_LABEL);
     the(&harness, Region::Center, Role::Button, SCALE_B_LABEL).click();
     settle(&mut harness);
     let shown = state(&harness).diff.as_ref().unwrap().shown_picture().unwrap();

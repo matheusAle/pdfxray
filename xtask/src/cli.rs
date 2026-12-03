@@ -27,7 +27,8 @@ pub enum Command {
     /// Optional `PDFium` reference renderer: a pinned, hash-verified build fetched on demand.
     #[command(subcommand)]
     Pdfium(PdfiumCommand),
-    /// Build, sign, notarize and zip the macOS release (`target/bundle/`).
+    /// Build the release of this machine's OS in `target/bundle/`: on macOS the signed (and
+    /// notarized) app, zip and disk image; on Linux a `.tar.gz` of the CLI and the app.
     Bundle(BundleArgs),
     /// Sparkle, the macOS auto-updater: the pinned framework, the update signing keys, the feed.
     #[command(subcommand)]

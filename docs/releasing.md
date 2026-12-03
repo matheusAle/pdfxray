@@ -1,12 +1,18 @@
 # Releasing pdfxray
 
-pdfxray ships two macOS assets, on a GitHub release and on `https://dl.pdfxray.app`:
+pdfxray ships two macOS assets and two Linux assets, on a GitHub release and on
+`https://dl.pdfxray.app`:
 
 * `pdfxray-<version>-macos-<arch>.dmg`, the installer: `pdfxray.app` next to a link to
   `/Applications`. This is what the site's download button points to.
 * `pdfxray-<version>-macos-<arch>.zip`: `pdfxray.app`, `pdfxray` (the command-line binary),
   `README.md`, `LICENSE` and `THIRD-PARTY.txt` (licenses of every crate in the binaries), for
   people who want the bare CLI.
+* `pdfxray-<version>-linux-<arch>.tar.gz`, for `x86_64` and `aarch64`: the CLI and the app laid
+  out as an install prefix (`bin/`, `share/applications`, `share/icons`, `share/doc/pdfxray`), so
+  `tar -xzf … -C ~/.local --strip-components=1` installs them. Built on Ubuntu 22.04, they need
+  glibc 2.35 or newer, and link nothing but the C library (the app opens X11, Wayland and the GPU
+  drivers at run time).
 
 The app also carries the CLI as `pdfxray.app/Contents/MacOS/pdfxray`, so it is updated with the
 app; link it into the `PATH` with
@@ -46,15 +52,24 @@ by hand once, is `docs/spec/distribution-plan.md`.
 2. Merge to `main` and wait for CI to pass.
 3. Tag and push: `git tag v0.2.0 && git push origin v0.2.0`. A tag with a suffix (`v0.2.0-rc.1`)
    becomes a GitHub *pre-release*.
-4. The workflow builds both architectures, merges them with `lipo`, signs (and notarizes if
-   configured), builds the DMG, verifies everything, and attaches the DMG, the zip and
-   `SHA256SUMS` to the release.
+4. The workflow builds the macOS app for Apple Silicon, signs (and notarizes if configured),
+   builds the DMG and verifies them (job `macos`). Alongside, it builds the Linux archive on an
+   x86_64 and an aarch64 runner, checks that each binary links only the C library and needs no
+   glibc newer than 2.35, and runs the CLI from it (job `linux`, with `SOURCE_DATE_EPOCH` set to
+   the tagged commit so the archive is reproducible). When all three builds pass, job `release`
+   writes one `SHA256SUMS` for every file and makes the GitHub release with the DMG, the zip and
+   the two archives. A failed build stops before the release exists, so "Re-run failed jobs" is
+   safe.
 5. A notarized build is uploaded to the R2 bucket behind `dl.pdfxray.app`:
-   `releases/<version>/` gets the DMG, the zip and `SHA256SUMS`. A stable release (no suffix)
-   also replaces `latest/pdfxray-macos.dmg`, the site's download link (a name without the
-   architecture, so the link survives build changes); a release
-   candidate never touches `latest/`. This is a second job, `publish`: it downloads the GitHub
-   release's files, refuses a DMG that is not notarized, uploads, and writes the update feed.
+   `releases/<version>/` gets the DMG, the zip, the two Linux archives and `SHA256SUMS`. A
+   stable release (no suffix) also replaces `latest/pdfxray-macos.dmg`,
+   `latest/pdfxray-linux-x86_64.tar.gz` and `latest/pdfxray-linux-aarch64.tar.gz`, the site's
+   download links (names without the version or, for the DMG, the architecture, so the links
+   survive releases); a release candidate never touches `latest/`. This is a second job,
+   `publish`: it downloads the GitHub release's files (checking them with
+   `shasum -a 256 -c --ignore-missing SHA256SUMS`, since a release made before the Linux archives
+   has none), refuses a DMG that is not notarized, uploads, and writes the update feed. The Linux
+   archives go up only with a notarized macOS build: the download host gets whole releases.
    If only it fails (a Cloudflare token problem, say), use "Re-run failed jobs": it repeats just
    `publish`, with the same bytes, without rebuilding. Actions › Release › Run workflow, with a
    tag, publishes an existing release the same way.
@@ -166,6 +181,22 @@ unsigned image.
 
 Missing notarization credentials are reported before anything is built.
 
+On Linux, `cargo xtask bundle` builds for the host architecture (`--target`, `--sign`,
+`--notarize`, `--keychain-profile` and `--dmg` are refused) and writes
+`target/bundle/pdfxray-<version>-linux-<arch>.tar.gz`, with `bin/` and `THIRD-PARTY.txt` beside
+it. The two binaries are built by separate `cargo build` runs, as on macOS. The archive's entries
+are sorted, owned by root, `0755` for the binaries and folders and `0644` for the rest, dated
+`SOURCE_DATE_EPOCH` when it is set (the build's time otherwise), so the same binaries give the
+same archive:
+
+```sh
+SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" cargo xtask bundle --version 0.9.0
+cargo test -p xtask --test bundle -- --ignored      # builds it, unpacks it, runs the CLI
+```
+
+`THIRD-PARTY.txt` lists every crate in the binaries of that platform, then the licences of the
+fonts compiled into the app (`assets/fonts/*-OFL.txt`), on both platforms.
+
 ### The icon
 
 The official logo is drawn in the design file (`design/pdfxray-revamp.pen`, sheet
@@ -201,11 +232,12 @@ open -a pdfxray.app file.pdf
 
 ### Linux and Windows
 
-There is no Linux or Windows release yet; the app builds and runs there from source, with the
-window icon, the window title and one process per window (Ctrl+N, Ctrl+O, Ctrl+W).
-
-On Linux, `packaging/linux/pdfxray.desktop` adds pdfxray to the application menu and to "Open
-With" for PDFs. Install it with the 256 px icon for the current user:
+Linux releases are the `.tar.gz` archives above; the user guide's "Using pdfxray on Linux"
+explains installing them. The archive carries `packaging/linux/pdfxray.desktop` (the application
+menu and "Open With" for PDFs) and the 256 px icon, in the places the desktop looks for them below
+the prefix. `Exec=pdfxray-app %F` needs `pdfxray-app` on the `PATH`; `StartupWMClass=pdfxray`
+matches the app id the window sets, so the desktop groups its windows under the icon. From
+source, the same files install with:
 
 ```sh
 cargo install --path crates/pdfxray-app            # puts pdfxray-app in ~/.cargo/bin
@@ -215,13 +247,18 @@ update-desktop-database ~/.local/share/applications
 gtk-update-icon-cache ~/.local/share/icons/hicolor 2>/dev/null || true
 ```
 
-`Exec=pdfxray-app %F` needs `pdfxray-app` on the `PATH`; edit the line for another location.
-`StartupWMClass=pdfxray` matches the app id the window sets, so the desktop groups its windows
-under the icon.
+There is no menu bar off macOS: the window handles every key of the File and View menus itself,
+with Ctrl for ⌘. There is no auto-update either.
 
-On Windows, "Open with" and the file association need an installer that writes the registry
-(`HKCR\.pdf\OpenWithProgids` and a ProgID). That installer is not done; run
-`pdfxray-app.exe file.pdf` or drop files on the window.
+**The first Linux release, once.** The site (`site/`, deployed from `main` by `site.yml`) and the
+public agent skill (`skills/pdfxray/`, read from `main` by `npx skills add`) link to
+`latest/pdfxray-linux-<arch>.tar.gz` on `dl.pdfxray.app`, which only `publish` writes, for a
+stable release with a notarized macOS build. Merge their Linux changes after that release is
+published: before it, every Linux link on the site and in the skill is a 404.
+
+There is no Windows release. The app builds and runs there from source, but "Open with" and the
+file association need an installer that writes the registry (`HKCR\.pdf\OpenWithProgids` and a
+ProgID). That installer is not done; run `pdfxray-app.exe file.pdf` or drop files on the window.
 
 ## Auto-update
 
@@ -295,6 +332,16 @@ xcrun stapler validate pdfxray-<version>-macos-aarch64.dmg
 
 For an ad-hoc build `codesign -dv` shows `Signature=adhoc` and `spctl` says `rejected`; that is
 expected.
+
+A Linux archive:
+
+```sh
+shasum -a 256 -c --ignore-missing SHA256SUMS
+mkdir x && tar -xzf pdfxray-<version>-linux-x86_64.tar.gz -C x --strip-components=1
+ldd x/bin/pdfxray x/bin/pdfxray-app           # libc, libm, libgcc_s and the loader only
+objdump -T x/bin/pdfxray-app | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1   # GLIBC_2.35 or older
+x/bin/pdfxray --version
+```
 
 ## Gatekeeper and ad-hoc builds
 

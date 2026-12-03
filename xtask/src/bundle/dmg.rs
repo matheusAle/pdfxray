@@ -63,6 +63,8 @@ pub fn create(volume: &str, source: &Path, dmg: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // The tests that stage and build an image run macOS tools (`ditto`, `hdiutil`).
+    #[cfg(target_os = "macos")]
     use crate::test_util::TempDir;
 
     #[test]
@@ -96,6 +98,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "macos")]
     fn stages_the_app_and_a_link_to_applications() {
         let tmp = TempDir::new("dmg-stage");
         let app = tmp.path().join("in").join(APP_DIR);

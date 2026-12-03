@@ -13,6 +13,7 @@ use egui::{
 
 use crate::components::{Icon, Keycap, Segment, ToolButton, focus, popover, segmented, tooltip};
 use crate::modes::{COLOR_MODES, OrderSource, ViewTool, color_title};
+use crate::shortcuts;
 use crate::state::{AppState, DrawerTab};
 use crate::theme::{fonts, tokens};
 
@@ -155,7 +156,8 @@ fn menu(ui: &mut Ui, state: &mut AppState) {
     ui.add_space(SECTION_GAP);
     header(ui, SHOW_TITLE);
     let show = &mut view.show;
-    option(ui, &mut show.all_boxes, ALL_BOXES_LABEL, Some("⇧T"));
+    let all_boxes_key = shortcuts::text(shortcuts::ALL_BOXES);
+    option(ui, &mut show.all_boxes, ALL_BOXES_LABEL, Some(&all_boxes_key));
     option(ui, &mut show.labels, LABELS_LABEL, Some("L"));
     option(ui, &mut show.reading_order, READING_ORDER_LABEL, Some("R"));
     option(ui, &mut show.nesting, NESTING_LABEL, None);

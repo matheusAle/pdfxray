@@ -1,4 +1,4 @@
-//! Compiling the shipped binaries and merging architectures with `lipo`.
+//! Compiling the shipped binaries, and merging macOS architectures with `lipo`.
 
 use std::ffi::OsString;
 use std::fs;
@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail};
 use super::cmd;
 use super::layout::CLI_BINARY;
 use super::plist::{APP_EXECUTABLE, MIN_MACOS};
-use super::target::{Arch, Target};
+use super::target::{Os, Target};
 
 /// Cargo package and binary name of one shipped executable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,11 +32,11 @@ pub const CLI: Binary = Binary {
     name: CLI_BINARY,
 };
 
-/// Arguments of `cargo build` for `binary` on `arch`.
+/// Arguments of `cargo build` for `binary` on the target `triple`.
 ///
 /// The two binaries are built by separate invocations on purpose: one invocation would unify
 /// Cargo features, and the CLI's `pdfium` feature would leak into the app.
-pub fn cargo_args(binary: Binary, arch: Arch) -> Vec<OsString> {
+pub fn cargo_args(binary: Binary, triple: &str) -> Vec<OsString> {
     [
         "build",
         "--release",
@@ -44,16 +44,16 @@ pub fn cargo_args(binary: Binary, arch: Arch) -> Vec<OsString> {
         "--package",
         binary.package,
         "--target",
-        arch.triple(),
+        triple,
     ]
     .into_iter()
     .map(OsString::from)
     .collect()
 }
 
-/// Where `cargo build` leaves `binary` for `arch`.
-pub fn built_path(target_dir: &Path, binary: Binary, arch: Arch) -> PathBuf {
-    target_dir.join(arch.triple()).join("release").join(binary.name)
+/// Where `cargo build` leaves `binary` for the target `triple`.
+pub fn built_path(target_dir: &Path, binary: Binary, triple: &str) -> PathBuf {
+    target_dir.join(triple).join("release").join(binary.name)
 }
 
 /// Arguments of `lipo` that merge `inputs` into `output`.
@@ -63,26 +63,25 @@ pub fn lipo_args(inputs: &[PathBuf], output: &Path) -> Vec<OsString> {
     args
 }
 
-/// Builds `binary` for every architecture of `target` and returns the (possibly fat) result,
-/// written to `out_dir/<name>`.
-pub fn build(target_dir: &Path, out_dir: &Path, binary: Binary, target: Target) -> Result<PathBuf> {
+/// Builds `binary` for every architecture of `target` on `os` and returns the (possibly fat)
+/// result, written to `out_dir/<name>`.
+pub fn build(target_dir: &Path, out_dir: &Path, binary: Binary, os: Os, target: Target) -> Result<PathBuf> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut built = Vec::new();
     for arch in target.arches() {
-        cmd::run(
-            Command::new(&cargo)
-                .args(cargo_args(binary, arch))
-                .env("MACOSX_DEPLOYMENT_TARGET", MIN_MACOS),
-        )
-        .with_context(|| {
+        let triple = arch.triple(os);
+        let mut command = Command::new(&cargo);
+        command.args(cargo_args(binary, triple));
+        if os == Os::MacOs {
+            command.env("MACOSX_DEPLOYMENT_TARGET", MIN_MACOS);
+        }
+        cmd::run(&mut command).with_context(|| {
             format!(
-                "cannot build {} for {} (is the target installed? `rustup target add {}`)",
+                "cannot build {} for {triple} (is the target installed? `rustup target add {triple}`)",
                 binary.package,
-                arch.triple(),
-                arch.triple()
             )
         })?;
-        let path = built_path(target_dir, binary, arch);
+        let path = built_path(target_dir, binary, triple);
         if !path.is_file() {
             bail!("cargo did not produce {}", path.display());
         }
@@ -115,7 +114,7 @@ mod tests {
     #[test]
     fn cargo_builds_one_package_per_invocation_for_a_target() {
         assert_eq!(
-            strings(&cargo_args(CLI, Arch::X86_64)),
+            strings(&cargo_args(CLI, "x86_64-apple-darwin")),
             [
                 "build",
                 "--release",
@@ -126,7 +125,7 @@ mod tests {
                 "x86_64-apple-darwin"
             ]
         );
-        let app = strings(&cargo_args(APP, Arch::Aarch64));
+        let app = strings(&cargo_args(APP, "aarch64-unknown-linux-gnu"));
         assert!(app.contains(&"pdfxray-app".to_owned()) && !app.contains(&"pdfxray-cli".to_owned()));
     }
 
@@ -139,8 +138,12 @@ mod tests {
     #[test]
     fn built_binaries_live_under_the_triple() {
         assert_eq!(
-            built_path(Path::new("/t"), CLI, Arch::Aarch64),
+            built_path(Path::new("/t"), CLI, "aarch64-apple-darwin"),
             Path::new("/t/aarch64-apple-darwin/release/pdfxray")
+        );
+        assert_eq!(
+            built_path(Path::new("/t"), APP, "x86_64-unknown-linux-gnu"),
+            Path::new("/t/x86_64-unknown-linux-gnu/release/pdfxray-app")
         );
     }
 

@@ -6,13 +6,15 @@ use std::sync::Arc;
 use egui::containers::menu::menu_style;
 use egui::containers::{Popup, PopupAnchor, PopupKind};
 use egui::{
-    Align, Color32, CursorIcon, Galley, Layout, Rect, Response, Role, Sense, Ui, Vec2, WidgetInfo, pos2, vec2,
+    Align, Color32, CursorIcon, Galley, KeyboardShortcut, Layout, Rect, Response, Role, Sense, Ui, Vec2,
+    WidgetInfo, pos2, vec2,
 };
 use pdfxray_core::NodeId;
 
 use super::prop_row::{self, ValueTarget};
 use super::{Icon, Keycap, focus};
 use crate::actions::{self, Action};
+use crate::shortcuts;
 use crate::state::AppState;
 use crate::theme::{fonts, tokens};
 
@@ -75,11 +77,11 @@ impl ValueItem {
         }
     }
 
-    const fn key(self) -> &'static str {
+    const fn shortcut(self) -> KeyboardShortcut {
         match self {
-            Self::CopyValue => "⌘C",
-            Self::CopyKeyAndValue => "⇧⌘C",
-            Self::FollowLink => "↩",
+            Self::CopyValue => shortcuts::COPY_VALUE,
+            Self::CopyKeyAndValue => shortcuts::COPY_KEY_AND_VALUE,
+            Self::FollowLink => shortcuts::FOLLOW_LINK,
         }
     }
 
@@ -126,9 +128,11 @@ pub fn attach_value(target: &ValueTarget, node: Option<(&mut AppState, &NodeId)>
     .open_memory(None)
     .show(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
+        let keys = ValueItem::ALL.map(|item| shortcuts::text(item.shortcut()));
         let width = ValueItem::ALL
             .iter()
-            .map(|item| row_width(ui, item.label(), Some(item.key())))
+            .zip(&keys)
+            .map(|(item, key)| row_width(ui, item.label(), Some(key)))
             .chain(
                 offered
                     .iter()
@@ -136,9 +140,9 @@ pub fn attach_value(target: &ValueTarget, node: Option<(&mut AppState, &NodeId)>
             )
             .fold(MIN_W, f32::max);
         ui.set_min_width(width);
-        for (n, item) in ValueItem::ALL.into_iter().enumerate() {
+        for (n, (item, key)) in ValueItem::ALL.into_iter().zip(&keys).enumerate() {
             let enabled = item != ValueItem::FollowLink || target.link;
-            let response = line(ui, item.icon(), item.label(), Some(item.key()), enabled, width);
+            let response = line(ui, item.icon(), item.label(), Some(key), enabled, width);
             if n == 0 && anchor.keyboard {
                 response.request_focus();
             }
