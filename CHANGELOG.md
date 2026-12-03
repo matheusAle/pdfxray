@@ -6,6 +6,22 @@ use pdfxray. A release cannot be published without one (see `docs/releasing.md`)
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-03
+
+### Added
+
+- **Linux.** Each release now has a Linux archive for x86_64 and for aarch64, with the command
+  line `pdfxray` and the app `pdfxray-app`, for Linux with glibc 2.35 or newer (Ubuntu 22.04,
+  Debian 12, Fedora 36 and later). Unpack it into `~/.local` to install both, with a menu entry
+  and "Open With" for PDFs. See "Using pdfxray on Linux" in the user guide.
+
+### Fixed
+
+- On Linux, the zoom keys (Ctrl+=, Ctrl++, Ctrl+-, Ctrl+0, Ctrl+9) and Validate (Ctrl+Shift+V)
+  work in the window, and tooltips show Ctrl instead of ⌘. The zoom keys zoom the page, not the
+  whole window.
+- ⌘+ zooms the page in, like ⌘=.
+
 ## [0.8.0] - 2026-11-17
 
 ### Added

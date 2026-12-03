@@ -1761,9 +1761,9 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
 ]
@@ -3376,7 +3376,7 @@ dependencies = [
 
 [[package]]
 name = "pdfxray-app"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "eframe",
  "egui",
@@ -3400,7 +3400,7 @@ dependencies = [
 
 [[package]]
 name = "pdfxray-cli"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -3419,7 +3419,7 @@ dependencies = [
 
 [[package]]
 name = "pdfxray-core"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "criterion",
  "hayro-interpret",
@@ -3437,7 +3437,7 @@ dependencies = [
 
 [[package]]
 name = "pdfxray-fixtures"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -3451,7 +3451,7 @@ dependencies = [
 
 [[package]]
 name = "pdfxray-macos"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -3460,7 +3460,7 @@ dependencies = [
 
 [[package]]
 name = "pdfxray-raw"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "flate2",
  "hayro-syntax",
@@ -3477,7 +3477,7 @@ dependencies = [
 
 [[package]]
 name = "pdfxray-render"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "hayro",
  "image",
@@ -3493,7 +3493,7 @@ dependencies = [
 
 [[package]]
 name = "pdfxray-verapdf"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "flate2",
  "pdfxray-core",
@@ -3704,9 +3704,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "piper"
@@ -5111,9 +5111,9 @@ dependencies = [
 
 [[package]]
 name = "url"
-version = "2.5.8"
+version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",
@@ -6187,7 +6187,7 @@ checksum = "ec7a2a501ed189703dba8b08142f057e887dfc4b2cc4db2d343ac6376ba3e0b9"
 
 [[package]]
 name = "xtask"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
