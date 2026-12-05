@@ -6,6 +6,8 @@ use pdfxray. A release cannot be published without one (see `docs/releasing.md`)
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-05
+
 ### Changed
 
 - **Chrome and Edge emulation, checked against PDFium's own renders.** A rectangle filled
