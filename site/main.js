@@ -273,14 +273,14 @@
   if (emu) {
     // Measured from the renders: the 0.4 pt rule's pixel rows (ink %), and where the narrow run ends (px).
     const M = {
-      96: { size: '266 × 106', rule: { pdfium: [30, 70], acrobat: [100] }, run: { pdfium: 136, acrobat: 127 } },
-      120: { size: '333 × 133', rule: { pdfium: [50, 50], acrobat: [100] }, run: { pdfium: 170, acrobat: 186 } },
-      144: { size: '400 × 160', rule: { pdfium: [70, 30], acrobat: [100] }, run: { pdfium: 204, acrobat: 191 } },
+      96: { size: '266 × 106', rule: { pdfium: [30, 70], acrobat: [100] }, run: { pdfxray: 136, pdfium: 135, acrobat: 127 } },
+      120: { size: '333 × 133', rule: { pdfium: [50, 50], acrobat: [100] }, run: { pdfxray: 170, pdfium: 169, acrobat: 186 } },
+      144: { size: '400 × 160', rule: { pdfium: [70, 30], acrobat: [100] }, run: { pdfxray: 204, pdfium: 204, acrobat: 191 } },
     };
     const NAME = { pdfxray: 'pdfxray', chrome: 'Chrome', edge: 'Edge', acrobat: 'Acrobat' };
     const WHY = {
       pdfxray: 'pdfxray’s own rounding, on the emulated screen’s pixels.',
-      pdfium: 'PDFium: each glyph starts on a whole pixel, rectangular clips grow out to whole pixels, upright images cover a whole number of pixels, and no stroke is drawn under 1 device px. No snapping, no fill overlap, no stroke adjustment.',
+      pdfium: 'PDFium: each glyph starts on a third of a pixel across and a whole pixel down, a rectangle filled without an outline covers whole pixels, rectangular clips grow out to whole pixels, upright images cover a whole number of pixels, and no stroke is drawn under 1 device px. No other snapping, no fill overlap, no stroke adjustment.',
       acrobat: 'Adobe’s engine: coordinates within 0.0001 px snap to the pixel, fills overlap 0.01 px, stroke edges go to pixel boundaries (a thin line is 1 or 2 px), and each glyph advance is rounded, so long runs drift.',
     };
     const state = { viewer: 'acrobat', dpi: '120', gpu: true };
@@ -293,12 +293,14 @@
       const pct = { 96: 100, 120: 125, 144: 150 }[dpi];
       const img = $('emu-img');
       const file = viewer === 'acrobat' && !state.gpu ? 'acrobatgdi' : viewer;
-      img.src = `img/emu/${file}-${dpi}.png?v=3`;
+      img.src = `img/emu/${file}-${dpi}.png?v=4`;
       emu.querySelector('.emu-acro').hidden = viewer !== 'acrobat';
       gpuBtn.setAttribute('aria-checked', state.gpu);
-      $('emu-seam').textContent = eng === 'acrobat'
-        ? (state.gpu ? 'No seam: with 2D graphics acceleration on, as Acrobat starts, opaque shapes are resolved together on the GPU.' : 'A lighter seam, as in Chrome: with 2D graphics acceleration off, Acrobat paints each shape in turn.')
-        : 'A lighter seam column: each shape is painted in turn, so the pixel they share is covered twice at partial strength. Acrobat’s GPU path leaves none.';
+      $('emu-seam').textContent = viewer === 'pdfxray'
+        ? 'A lighter seam column: pdfxray draws each shape where it falls, so the pixel they share is covered twice at partial strength.'
+        : eng === 'pdfium'
+          ? 'No seam: PDFium makes a rectangle filled without an outline cover whole pixels, so strips that meet between two pixels touch.'
+          : state.gpu ? 'No seam: with 2D graphics acceleration on, as Acrobat starts, opaque shapes are resolved together on the GPU.' : 'A lighter seam: with 2D graphics acceleration off, Acrobat paints each shape in turn where it falls.';
       img.alt = `Part of a test page drawn as ${NAME[viewer]} on a ${pct} % screen, magnified so each device pixel shows`;
       $('emu-read').textContent = `${(dpi / 72).toFixed(3)} device px per pt · page ${m.size} px`;
       $('emu-why').textContent = WHY[viewer === 'pdfxray' ? 'pdfxray' : eng];
@@ -307,10 +309,11 @@
       $('emu-rule').textContent = rows.length === 1
         ? 'One solid black pixel row: with Enhance thin lines on, as Acrobat starts, a stroke under 1 pt is a 1 px black line.'
         : `Two grey pixel rows, ${rows[0]} % and ${rows[1]} % ink: PDFium widens it to 1 px but leaves it between pixels.`;
+      const run = m.run[viewer === 'pdfxray' ? 'pdfxray' : eng];
       const d = m.run.acrobat - m.run.pdfium;
       $('emu-run').textContent = eng === 'acrobat'
         ? `Ends ${Math.abs(d)} px ${d > 0 ? 'later' : 'earlier'} than in Chrome: each advance is rounded, and the error adds up.`
-        : `Ends ${m.run.pdfium} px in, where its advances add up to. The same run ends ${Math.abs(d)} px ${d > 0 ? 'later' : 'earlier'} in Acrobat.`;
+        : `Ends ${run} px in, where its advances add up to. The same run ends ${Math.abs(m.run.acrobat - run)} px ${m.run.acrobat > run ? 'later' : 'earlier'} in Acrobat.`;
       for (const g of emu.querySelectorAll('[data-emu]')) {
         for (const b of g.querySelectorAll('button')) {
           const on = b.dataset.v === state[g.dataset.emu];
@@ -338,7 +341,7 @@
         });
       });
     }
-    for (const v of ['pdfxray', 'chrome', 'edge', 'acrobat', 'acrobatgdi']) for (const d of [96, 120, 144]) { const im = new Image(); im.src = `img/emu/${v}-${d}.png?v=3`; }
+    for (const v of ['pdfxray', 'chrome', 'edge', 'acrobat', 'acrobatgdi']) for (const d of [96, 120, 144]) { const im = new Image(); im.src = `img/emu/${v}-${d}.png?v=4`; }
     render();
     // While on screen and untouched, flip between Chrome and Acrobat so the difference shows itself.
     if (!reduce) {
