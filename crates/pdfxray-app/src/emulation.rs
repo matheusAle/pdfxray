@@ -79,9 +79,10 @@ pub fn summary(emulation: &Emulation) -> String {
 pub fn rounding_text(viewer: Option<Viewer>) -> &'static str {
     match viewer.map(Viewer::engine) {
         Some(pdfxray_render::emulate::Engine::Pdfium) => {
-            "PDFium: each glyph on a whole pixel, rectangular clips grown out to whole pixels, \
-             upright images on whole pixels, no stroke under 1 px, fills without area a faint \
-             1 px line. No snapping, overlap or stroke adjustment."
+            "PDFium: glyphs on fractions of a pixel across (finer for small text) and whole \
+             pixels down, filled rectangles and rectangular clips on whole pixels, upright \
+             images on whole pixels, no stroke under 1 px, fills without area a faint 1 px \
+             line. No overlap or stroke adjustment."
         }
         Some(pdfxray_render::emulate::Engine::Adobe) => {
             "Adobe AGM: coordinates within 0.0001 px snap to the pixel, fills overlap 0.01 px, \

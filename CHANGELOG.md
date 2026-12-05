@@ -6,6 +6,23 @@ use pdfxray. A release cannot be published without one (see `docs/releasing.md`)
 
 ## [Unreleased]
 
+### Changed
+
+- **Chrome and Edge emulation, checked against PDFium's own renders.** A rectangle filled
+  without an outline now covers whole pixels, as PDFium draws it, so coloured strips and cells
+  that meet between two pixels no longer show a lighter seam. Glyphs start on fractions of a
+  pixel across the page (finer for smaller text, whole pixels from 34 px an em) and on whole
+  pixels down it, as PDFium places them, instead of on whole pixels both ways. A cell filled
+  and outlined in one go is still drawn where it falls.
+- The PDFium reference render (`render --reference pdfium`) draws the page on an opaque white
+  background, as Chrome does, so its text lands where Chrome puts it.
+
+### Fixed
+
+- Emulating Chrome or Edge on a display at 96 DPI or another scale that is not a whole number,
+  a rectangular clip or an upright image that sits on whole pixels no longer grows by one
+  pixel.
+
 ## [0.9.0] - 2026-12-03
 
 ### Added

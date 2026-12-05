@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use pdfxray_core::{Document, EngineError};
 use pdfxray_fixtures::{Fixture, PdfVersion, PdfWriter, Trailer};
 use pdfxray_render::pdfium::{PdfiumError, PdfiumRenderer};
-use pdfxray_render::{Diff, RenderError, RenderSpec, RenderedPage, diff, render_page};
+use pdfxray_render::{Diff, RenderError, RenderSpec, RenderedPage, Viewer, diff, render_page};
 use pretty_assertions::assert_eq;
 
 /// Per-channel difference that still counts as the same pixel: anti-aliasing and gamma
@@ -341,4 +341,262 @@ fn loader_reports_version_and_checks_explicit_paths() {
             requested: other
         }
     );
+}
+
+/// A one-page 100x100 file painting `content`.
+fn painting(content: &str) -> Document {
+    painting_on(100, content)
+}
+
+/// A one-page file `side` points square painting `content`, with Helvetica as `/F1` and a
+/// Type 3 font as `/T3`.
+fn painting_on(side: u32, content: &str) -> Document {
+    let mut w = PdfWriter::new(PdfVersion::V1_7);
+    w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    w.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    w.object(
+        3,
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {side} {side}] /Contents 4 0 R \
+             /Resources << /Font << /F1 5 0 R /T3 6 0 R >> >> >>"
+        ),
+    );
+    w.stream(4, "", content.as_bytes());
+    w.object(5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    w.object(
+        6,
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] \
+         /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 7 0 R >> \
+         /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 \
+         /Widths [1000] /Resources << >> >>",
+    );
+    // `a`: a diamond, so its edges are slanted and no rule puts it on whole pixels.
+    w.stream(
+        7,
+        "",
+        b"1000 0 0 0 1000 1000 d1 500 100 m 900 500 l 500 900 l 100 500 l h f",
+    );
+    w.finish_table(&Trailer::new(1)).unwrap();
+    Document::from_bytes("painting.pdf", w.into_output().unwrap().bytes).unwrap()
+}
+
+/// Columns 9..21 of row 45: across both edges of the rectangle x 10.4 .. 20.2.
+fn across_the_edges(page: &RenderedPage) -> Vec<[u8; 3]> {
+    (9..21).map(|x| pixel(page, x, 45)).collect()
+}
+
+/// How far a partly covered edge pixel may differ, per channel, between Chrome's emulation
+/// and `PDFium`: the two rasterisers turn the same coverage into a level one apart (measured
+/// 102 vs 101 at 60 % cover, 204 vs 205 at 20 %, `PDFium` 158.0.8125.0).
+const EDGE_TOLERANCE: u8 = 2;
+
+#[test]
+fn chrome_emulation_places_rectangles_as_pdfium_does() {
+    let Some(renderer) = renderer() else { return };
+    // Blue over x 10.4 .. 20.2, page y 10 .. 90 (rows 10 .. 90), painted in several ways. Row
+    // 45 (page y 54 .. 55) is clear of the dashes of the `B` case. `exact` where the two
+    // agree to the level; elsewhere an edge pixel is partly covered.
+    let open = "10.4 10 m 20.2 10 l 20.2 90 l 10.4 90 l";
+    let cases = [
+        ("re f", "10.4 10 9.8 80 re f".to_owned(), true),
+        (
+            "dashed B",
+            "1 0 0 RG 1 w [2 18] 0 d 10.4 10 9.8 80 re B".to_owned(),
+            false,
+        ),
+        ("open f", format!("{open} f"), false),
+        (
+            "five points back at the start f",
+            format!("{open} 10.4 10 l f"),
+            true,
+        ),
+        ("open clip", format!("{open} W n 0 0 100 100 re f"), false),
+        ("closed clip", format!("{open} h W n 0 0 100 100 re f"), true),
+    ];
+
+    let mut rows = Vec::new();
+    for (name, content, exact) in &cases {
+        let doc = painting(&format!("0 0 1 rg {content}"));
+        let spec = RenderSpec {
+            viewer: Some(Viewer::Chrome),
+            ..RenderSpec::new(1.0)
+        };
+        let ours = across_the_edges(&render_page(&doc, 0, &spec).unwrap());
+        let theirs = across_the_edges(&renderer.render_page(&doc, 0, 1.0).unwrap());
+
+        if *exact {
+            assert_eq!(ours, theirs, "{name}");
+        } else {
+            let close = ours
+                .iter()
+                .flatten()
+                .zip(theirs.iter().flatten())
+                .all(|(a, b)| a.abs_diff(*b) <= EDGE_TOLERANCE);
+            assert!(close, "{name}: Chrome {ours:?} vs PDFium {theirs:?}");
+        }
+        rows.push(theirs);
+    }
+
+    // PDFium fills the closed rectangles on whole pixels, columns 10 to 19, and grows the
+    // closed clip out to column 20.
+    let blue = [0, 0, 255];
+    let white = [255, 255, 255];
+    let mut whole = vec![white];
+    whole.extend([blue; 10]);
+    whole.push(white);
+    assert_eq!(rows[0], whole);
+    assert_eq!(rows[3], whole);
+    let mut grown = vec![white];
+    grown.extend([blue; 11]);
+    assert_eq!(rows[5], grown);
+    // Smoke: the comparison is not vacuous; PDFium leaves the open path's edges partly covered.
+    assert!(
+        ![blue, white].contains(&rows[2][1]) && ![blue, white].contains(&rows[2][11]),
+        "open f: {:?}",
+        rows[2]
+    );
+}
+
+/// The page painted by Chrome's emulation at `scale` pixels a point.
+fn chrome(doc: &Document, scale: f32) -> RenderedPage {
+    let spec = RenderSpec {
+        viewer: Some(Viewer::Chrome),
+        ..RenderSpec::new(scale)
+    };
+    render_page(doc, 0, &spec).unwrap()
+}
+
+#[test]
+fn chrome_emulation_fills_rectangles_as_pdfium_does_at_96_dpi() {
+    let Some(renderer) = renderer() else { return };
+    // A 99 pt page is 132 px at 96 DPI, so PDFium's bitmap is the page at exactly 4/3 px a
+    // point (a 100 pt page would be squeezed into 133 px). Blue over page y 10 .. 89, so row
+    // 60 crosses it. Each x span in points, then the columns PDFium fills.
+    let scale = 96.0 / 72.0;
+    let cases = [
+        // 12 .. 24 px, a hair past each in f32: still 12 columns.
+        ("9 10 9 80 re f", 12..24),
+        // 48 .. 72 px.
+        ("36 10 18 80 re f", 48..72),
+        // 2.73 .. 8.73 px: 6 columns, column 2 the least covered (27 %) goes.
+        ("2.05 10 4.5 80 re f", 3..9),
+        // 0.47 .. 3.47 px: 3 columns, column 3 the least covered (47 %) goes.
+        ("0.35 10 2.25 80 re f", 0..3),
+    ];
+
+    for (content, blue) in cases {
+        let doc = painting_on(99, &format!("0 0 1 rg {content}"));
+        let theirs = renderer.render_page(&doc, 0, scale).unwrap();
+        let ours = chrome(&doc, scale);
+        let row = |page: &RenderedPage| (0..page.width).map(|x| pixel(page, x, 60)).collect::<Vec<_>>();
+
+        let expected: Vec<[u8; 3]> = (0..132)
+            .map(|x| {
+                if blue.contains(&x) {
+                    [0, 0, 255]
+                } else {
+                    [255, 255, 255]
+                }
+            })
+            .collect();
+        assert_eq!((theirs.width, ours.width), (132, 132), "{content}");
+        assert_eq!(row(&theirs), expected, "PDFium: {content}");
+        assert_eq!(row(&ours), expected, "Chrome: {content}");
+    }
+    // Smoke: pdfxray's own drawing leaves the fractional rectangles' edges partly covered.
+    let doc = painting_on(99, "0 0 1 rg 2.05 10 4.5 80 re f");
+    let own = render_page(&doc, 0, &RenderSpec::new(scale)).unwrap();
+    assert_ne!(pixel(&own, 2, 60), [255, 255, 255]);
+}
+
+/// The steps at which `draw` changes: `draw(k)` for k 0 to 20, and each k whose picture differs
+/// from the one before.
+fn changes(draw: impl Fn(u32) -> RenderedPage) -> Vec<u32> {
+    let pictures: Vec<Vec<u8>> = (0..=20).map(|k| draw(k).rgba).collect();
+    (1..=20u32)
+        .filter(|&k| pictures[k as usize] != pictures[k as usize - 1])
+        .collect()
+}
+
+/// A one-glyph run for the glyph-step test: its name, the scale it is drawn at, and the text
+/// operators that set its font, size and matrix, with `X` and `Y` where its origin goes.
+type Run = (&'static str, f32, &'static str);
+
+/// The runs the glyph-step test moves: Helvetica's `o` at 6, 10, 14, 20 and 40 px an em, then
+/// runs whose size across is not their size down (horizontal scaling, a stretched or squashed
+/// text matrix), one drawn at scale 2, and a Type 3 glyph.
+const RUNS: [Run; 11] = [
+    ("6 px", 1.0, "/F1 6 Tf X Y Td (o)"),
+    ("10 px", 1.0, "/F1 10 Tf X Y Td (o)"),
+    ("14 px", 1.0, "/F1 14 Tf X Y Td (o)"),
+    ("20 px", 1.0, "/F1 20 Tf X Y Td (o)"),
+    ("40 px", 1.0, "/F1 40 Tf X Y Td (o)"),
+    // 20 px down, 10 across.
+    ("20 pt at 50 Tz", 1.0, "/F1 20 Tf 50 Tz X Y Td (o)"),
+    // 10 px down, 20 across.
+    ("10 pt, 2 0 0 1 Tm", 1.0, "/F1 10 Tf 2 0 0 1 X Y Tm (o)"),
+    // 10 px across, 30 down.
+    ("10 pt, 1 0 0 3 Tm", 1.0, "/F1 10 Tf 1 0 0 3 X Y Tm (o)"),
+    // 40 px across, 10 down.
+    ("40 pt, 1 0 0 0.25 Tm", 1.0, "/F1 40 Tf 1 0 0 0.25 X Y Tm (o)"),
+    // 10 pt at 2 px a point: 20 px an em.
+    ("10 pt at scale 2", 2.0, "/F1 10 Tf X Y Td (o)"),
+    ("Type 3 at 20 pt", 1.0, "/T3 20 Tf X Y Td (a)"),
+];
+
+#[test]
+fn chrome_emulation_moves_a_glyph_at_the_steps_pdfium_does() {
+    let Some(renderer) = renderer() else { return };
+    // Each run stepped across one device pixel in 0.05 px steps: across from x 30, and up from
+    // y 50 (down the bitmap). The two engines draw different Helvetica substitutes, so their
+    // pictures differ; where each picture changes says where each places the glyph.
+    let at = |(_, scale, show): Run, across: bool, k: u32| {
+        let step = f64::from(k) * 0.05 / f64::from(scale);
+        let (x, y) = if across {
+            (30.0 + step, 50.0)
+        } else {
+            (30.0, 50.0 + step)
+        };
+        let show = show
+            .replace('X', &format!("{x:.4}"))
+            .replace('Y', &format!("{y:.4}"));
+        painting(&format!("0 g BT {show} Tj ET"))
+    };
+
+    let mut ours = Vec::new();
+    let mut theirs = Vec::new();
+    for run in RUNS {
+        let (name, scale, _) = run;
+        for across in [true, false] {
+            let axis = if across { "x" } else { "y" };
+            ours.push((name, axis, changes(|k| chrome(&at(run, across, k), scale))));
+            theirs.push((
+                name,
+                axis,
+                changes(|k| renderer.render_page(&at(run, across, k), 0, scale).unwrap()),
+            ));
+        }
+    }
+
+    assert_eq!(ours, theirs);
+    // Where the glyph moves across, by its size across: every fifth of a pixel at 6 px, a
+    // quarter at 10 (50 Tz, 1 0 0 3), a half at 20 (2 0 0 1, and 10 pt at scale 2), a whole pixel at 40
+    // (1 0 0 0.25). Down at 6 px it moves every half pixel. A Type 3 glyph moves at every step.
+    let across = |name: &str| {
+        ours.iter()
+            .find(|(n, axis, _)| *n == name && *axis == "x")
+            .map(|(_, _, steps)| steps.clone())
+            .unwrap()
+    };
+    assert_eq!(across("6 px"), [4, 8, 12, 16, 20]);
+    assert_eq!(across("20 pt at 50 Tz"), [5, 10, 15, 20]);
+    assert_eq!(across("10 pt, 2 0 0 1 Tm"), [10, 20]);
+    assert_eq!(across("10 pt, 1 0 0 3 Tm"), [5, 10, 15, 20]);
+    assert_eq!(across("40 pt, 1 0 0 0.25 Tm"), [20]);
+    assert_eq!(across("10 pt at scale 2"), [10, 20]);
+    assert_eq!(across("Type 3 at 20 pt"), (1..=20).collect::<Vec<_>>());
+    assert_eq!(ours[1], ("6 px", "y", vec![10, 20]));
+    // Smoke: pdfxray's own drawing moves the glyph at every step.
+    let own = changes(|k| render_page(&at(RUNS[3], true, k), 0, &RenderSpec::new(1.0)).unwrap());
+    assert_eq!(own, (1..=20).collect::<Vec<_>>());
 }

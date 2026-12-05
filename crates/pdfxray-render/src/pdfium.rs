@@ -37,7 +37,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use pdfium_render::prelude::{PdfRenderConfig, Pdfium};
+use pdfium_render::prelude::{PdfBitmapFormat, PdfRenderConfig, Pdfium};
 use pdfxray_core::numeric::usize_from_u32;
 use pdfxray_core::{Document, PageIx};
 
@@ -194,11 +194,20 @@ impl PdfiumRenderer {
             .pages()
             .get(index)
             .map_err(|e| PdfiumError::Render(format!("page {page} cannot be loaded: {e:?}")))?;
+        // An opaque bitmap, as a viewer draws its page on: `PDFium` places glyphs differently
+        // on one with alpha (a third of a pixel across at every size, rounded down the page).
+        let config = PdfRenderConfig::new()
+            .set_fixed_size(px_width, px_height)
+            .set_format(PdfBitmapFormat::BGRx);
         let bitmap = pdf_page
-            .render_with_config(&PdfRenderConfig::new().set_fixed_size(px_width, px_height))
+            .render_with_config(&config)
             .map_err(|e| PdfiumError::Render(format!("{e:?}")))?;
 
-        let rgba = bitmap.as_rgba_bytes();
+        let mut rgba = bitmap.as_rgba_bytes();
+        // The fourth byte of an opaque bitmap is padding, not alpha.
+        for alpha in rgba.iter_mut().skip(3).step_by(4) {
+            *alpha = u8::MAX;
+        }
         let expected_len = usize_from_u32(width)
             .saturating_mul(usize_from_u32(height))
             .saturating_mul(4);

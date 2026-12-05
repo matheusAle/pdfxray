@@ -18,8 +18,10 @@ pub trait PixelRules {
         true
     }
 
-    /// A path about to be filled.
-    fn fill(&self, _path: &mut BezPath) {}
+    /// A path about to be filled. `stroked` says the same path is stroked right after it, as
+    /// the `B` operators paint; it is known for solid-colour fills without a soft mask, and
+    /// `false` for every other fill.
+    fn fill(&self, _path: &mut BezPath, _stroked: bool) {}
 
     /// How far every fill reaches past its edge on each side, in device pixels.
     fn fill_overlap(&self) -> f64 {
@@ -47,8 +49,9 @@ pub trait PixelRules {
     /// A clip path about to be pushed.
     fn clip(&self, _path: &mut BezPath) {}
 
-    /// The origins of one run's glyphs, in the order they are drawn.
-    fn glyph_origins(&self, _origins: &mut [Point]) {}
+    /// The origins of one run's glyphs, in the order they are drawn. `em` is the run's size
+    /// across: device pixels per em along its glyphs' x axis. Not called for Type 3 glyphs.
+    fn glyph_origins(&self, _origins: &mut [Point], _em: f64) {}
 
     /// `glyph`'s outline as the viewer draws it at `device` (glyph space to device pixels, the
     /// glyph's origin already placed): hinted to the pixel grid, in the glyph space of

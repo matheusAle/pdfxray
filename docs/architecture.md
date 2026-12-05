@@ -116,7 +116,9 @@ per point) and places geometry on them the way a Windows viewer does, after
 Acrobat. That has to happen between the interpreter and the rasteriser, which hayro keeps
 private, so the workspace carries hayro 0.8.0 in `vendor/hayro` with one patch
 (`[patch.crates-io]`; see its `PATCHES.md`): a `PixelRules` trait whose methods get each fill,
-stroke, clip, glyph run and image in device space before it is rasterised. Without rules,
+stroke, clip, glyph run and image in device space before it is rasterised. hayro's interpreter
+paints the `B` operators as a fill, then a stroke of the same path; with rules, the renderer
+holds a solid fill back one call, so the rules know whether that stroke follows. Without rules,
 hayro draws exactly as upstream.
 
 ## The annotation layer

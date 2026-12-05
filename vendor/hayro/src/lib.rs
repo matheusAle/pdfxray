@@ -69,6 +69,7 @@ mod paint;
 mod path;
 mod rules;
 
+use path::PendingFill;
 pub use rules::{DeviceStroke, PixelRules};
 
 pub(crate) struct GlobalState<'g> {
@@ -106,6 +107,9 @@ pub(crate) struct Renderer<'a> {
     pub(crate) drawing_glyph: bool,
     // pdfxray patch: how many transparency groups are open around what is drawn now.
     pub(crate) group_depth: u32,
+    // pdfxray patch: a solid fill held back until the next call, which tells whether the same
+    // path is stroked right after it.
+    pub(crate) pending_fill: Option<PendingFill>,
 }
 
 impl<'r> Renderer<'r> {
@@ -118,6 +122,7 @@ impl<'r> Renderer<'r> {
             in_type3_glyph: false,
             drawing_glyph: false,
             group_depth: 0,
+            pending_fill: None,
         }
     }
 
@@ -150,14 +155,17 @@ impl<'r> Renderer<'r> {
 
 impl<'a, 'r> Device<'a> for Renderer<'r> {
     fn draw_image(&mut self, image: hayro_interpret::Image<'a, '_>, props: ImageDrawProps<'a>) {
+        self.flush_fill(None);
         Self::draw_pdf_image(self, image, props);
     }
 
     fn push_clip_path(&mut self, clip_path: &ClipPath) {
+        self.flush_fill(None);
         Self::push_clip_path(self, clip_path);
     }
 
     fn push_clip_rect(&mut self, rect: &Rect) {
+        self.flush_fill(None);
         Self::push_clip_rect(self, rect);
     }
 
@@ -167,24 +175,33 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         mask: Option<SoftMask<'a>>,
         blend_mode: BlendMode,
     ) {
+        self.flush_fill(None);
         self.group_depth += 1;
         Self::push_transparency_group(self, opacity, mask, blend_mode);
     }
 
     fn pop_clip(&mut self) {
+        self.flush_fill(None);
         Self::pop_clip(self);
     }
 
     fn pop_transparency_group(&mut self) {
+        self.flush_fill(None);
         self.group_depth = self.group_depth.saturating_sub(1);
         Self::pop_transparency_group(self);
     }
 
     fn draw_path(&mut self, path: &BezPath, props: DrawProps<'a>, draw_mode: &DrawMode) {
+        let stroked = matches!(draw_mode, DrawMode::Stroke(_));
+        self.flush_fill(stroked.then_some((path, props.transform)));
         Self::draw_path(self, path, props, draw_mode);
     }
 
     fn draw_rect(&mut self, rect: &Rect, props: DrawProps<'a>, draw_mode: &DrawMode) {
+        if self.pending_fill.is_some() {
+            let stroked = matches!(draw_mode, DrawMode::Stroke(_)).then(|| rect.to_path(0.1));
+            self.flush_fill(stroked.as_ref().map(|path| (path, props.transform)));
+        }
         Self::draw_rect(self, rect, props, draw_mode);
     }
 
@@ -194,6 +211,7 @@ impl<'a, 'r> Device<'a> for Renderer<'r> {
         props: DrawProps<'a>,
         draw_mode: &DrawMode,
     ) {
+        self.flush_fill(None);
         Self::draw_glyph_run(self, glyph_run, props, draw_mode);
     }
 }
@@ -349,6 +367,8 @@ pub fn render_into_with<'a>(
     });
 
     interpret_page(page, &mut state, &mut device);
+    // pdfxray patch: draw the fill the renderer may still hold back.
+    device.flush_fill(None);
 
     device.pop_clip();
 }

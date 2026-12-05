@@ -4,8 +4,15 @@ use crate::rules::{DeviceStroke, in_device};
 /// sample at the pixel's centre would decide.
 const ALIASING_THRESHOLD: u8 = 127;
 use crate::{Renderer, convert_fill_rule};
-use hayro_interpret::{DrawMode, DrawProps, FillRule, StrokeProps};
+use hayro_interpret::{DrawMode, DrawProps, FillRule, Paint, StrokeProps};
 use kurbo::{Affine, BezPath, Point, Rect, Shape};
+
+/// A solid-colour fill held back by one call (pdfxray patch).
+pub(crate) struct PendingFill {
+    path: BezPath,
+    props: DrawProps<'static>,
+    fill_rule: FillRule,
+}
 
 impl Renderer<'_> {
     pub(super) fn set_stroke_properties(&mut self, stroke_props: &StrokeProps, is_text: bool) {
@@ -48,7 +55,7 @@ impl Renderer<'_> {
             && self.group_depth == 0
             && props.soft_mask.is_none()
             && props.blend_mode == hayro_interpret::BlendMode::Normal
-            && matches!(&props.paint, hayro_interpret::Paint::Color(c) if c.to_rgba().to_rgba8()[3] == 255)
+            && matches!(&props.paint, Paint::Color(c) if c.to_rgba().to_rgba8()[3] == 255)
     }
 
     /// The fill's overlap (pdfxray patch): `path`, just filled with the current paint and
@@ -178,10 +185,51 @@ impl Renderer<'_> {
     }
 
     pub(super) fn fill_path(&mut self, path: &BezPath, props: DrawProps<'_>, fill_rule: FillRule) {
+        // pdfxray patch: a solid fill waits for the next call, which tells the rules whether
+        // the same path is stroked right after it.
+        if self.rules().is_some()
+            && props.soft_mask.is_none()
+            && let Paint::Color(color) = &props.paint
+        {
+            self.flush_fill(None);
+            self.pending_fill = Some(PendingFill {
+                path: path.clone(),
+                props: DrawProps {
+                    transform: props.transform,
+                    paint: Paint::Color(color.clone()),
+                    soft_mask: None,
+                    blend_mode: props.blend_mode,
+                },
+                fill_rule,
+            });
+            return;
+        }
+        self.paint_fill(path, props, fill_rule, false);
+    }
+
+    /// Draws the fill held back by [`Self::fill_path`], if any. `stroke` is the path and
+    /// transform of the stroke drawn next, when the next call is a stroke (pdfxray patch).
+    pub(crate) fn flush_fill(&mut self, stroke: Option<(&BezPath, Affine)>) {
+        let Some(fill) = self.pending_fill.take() else {
+            return;
+        };
+        let stroked = stroke.is_some_and(|(path, transform)| {
+            transform == fill.props.transform && path.elements() == fill.path.elements()
+        });
+        self.paint_fill(&fill.path, fill.props, fill.fill_rule, stroked);
+    }
+
+    fn paint_fill(
+        &mut self,
+        path: &BezPath,
+        props: DrawProps<'_>,
+        fill_rule: FillRule,
+        stroked: bool,
+    ) {
         // pdfxray patch: the rules place the fill in device space.
-        let adjusted = self
-            .rules()
-            .and_then(|rules| in_device(path, props.transform, |device| rules.fill(device)));
+        let adjusted = self.rules().and_then(|rules| {
+            in_device(path, props.transform, |device| rules.fill(device, stroked))
+        });
         let path = adjusted.as_ref().unwrap_or(path);
         if self.fill_thin(path, &props) {
             return;
@@ -224,6 +272,8 @@ impl Renderer<'_> {
             }
             DrawMode::FillAndStroke(f, s) => {
                 Self::fill_path(self, path, props.clone(), *f);
+                // pdfxray patch: the fill is drawn before its stroke, knowing it is stroked.
+                self.flush_fill(Some((path, props.transform)));
                 Self::stroke_path(self, path, props, s, false);
             }
             DrawMode::Invisible => {}

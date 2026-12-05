@@ -81,6 +81,8 @@ fn draw_soft_mask(
     }
 
     mask.interpret(&mut renderer);
+    // pdfxray patch: draw the fill the renderer may still hold back.
+    renderer.flush_fill(None);
 
     if apply_bg {
         renderer.ctx.pop_layer();

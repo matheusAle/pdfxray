@@ -394,6 +394,14 @@ methods above.
 There is no tolerance-based snapping, no overlap compensation for adjacent
 fills, and no automatic stroke widening.
 
+> **Measured (pdfxray, PDFium 158.0.8125.0 and pypdfium2's 133.0.6899.0).** A closed,
+> axis-aligned rectangle filled without a stroke is not anti-aliased: it covers whole pixels,
+> its length rounded up (one pixel at least), from its `GetOuterRect` less the edge pixel it
+> covers least when that is one too many (the far edge on a tie). Rectangles that meet between
+> two pixels therefore leave no seam. A rectangle left open after its fourth corner, or filled
+> and stroked together (`B`), is drawn anti-aliased like any path. pdfxray's emulation follows
+> this (`filled_rect` in `crates/pdfxray-render/src/emulate.rs`).
+
 ### 2.7 Dirty Rect Strategy
 
 PDFium converts dirty regions from page space to screen space (never the
@@ -427,6 +435,17 @@ DirectWrite or ClearType).
 
 In LCD mode, X positions are floored (not rounded) to align with the sub-pixel
 grid.
+
+> **Measured (pdfxray).** Grey-scale glyph positions differ from the table and between builds.
+> PDFium 133.0.6899.0 (pypdfium2) rounds x to a whole pixel. PDFium 158.0.8125.0 floors x to a
+> fraction of a pixel that depends on the run's size across, in device pixels an em along the
+> glyphs' x axis (a fifth under 9 px, a quarter under 12, a third under 17, a half under 34, a
+> whole pixel from 34 up; `Tz` and a stretched text matrix count), and puts y on the pixel
+> boundary below (a half pixel under 9 px). Measured on an opaque bitmap (`FPDFBitmap_BGRx`);
+> on one with alpha, x goes to thirds at every size and y is rounded. Type 3 glyphs are not
+> moved. The same at scales 1 to 2.5
+> and for every glyph tried. pdfxray's emulation follows 158, the newer build. Measured one
+> glyph at a time: how `AdjustGlyphSpace` moves the glyphs of a longer run was not measured.
 
 #### Glyph Spacing Drift Compensation
 
@@ -779,7 +798,9 @@ compositing.
 #### 6.3.2 No Adjacent Fill Gap Prevention
 
 PDFium has no equivalent of `PixelOverlap`. Adjacent fills with anti-aliased
-edges will show conflation seams at their shared boundary.
+edges will show conflation seams at their shared boundary. Rectangles filled on
+their own are the exception: they cover whole pixels (see the measured note in
+section 2.6), so they leave no seam.
 
 #### 6.3.3 Fill+Stroke Overlap Handling
 

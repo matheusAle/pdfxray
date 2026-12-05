@@ -44,7 +44,10 @@ impl Renderer<'_> {
                 );
             }
             Glyph::Type3(glyph) => {
+                // pdfxray patch: the rules leave a Type 3 glyph's content alone, stroked or not.
+                self.in_type3_glyph = true;
                 glyph.interpret(self, props.transform, transform, &props.paint);
+                self.in_type3_glyph = false;
             }
         }
     }
@@ -101,12 +104,20 @@ impl Renderer<'_> {
         let Some(rules) = self.rules() else {
             return transforms;
         };
-        if device.determinant().abs() < 1e-12 {
+        // Type 3 glyphs stay where the run puts them.
+        let type3 = glyph_run.glyphs().iter().any(|g| matches!(&**g, Glyph::Type3(_)));
+        if type3 || device.determinant().abs() < 1e-12 {
             return transforms;
         }
         let placed: Vec<Point> = transforms.iter().map(|t| device * (*t * Point::ZERO)).collect();
+        // The run's size across: the length of its first glyph's x axis in device pixels, at
+        // 1000 glyph units an em.
+        let em = transforms.first().map_or(0.0, |t| {
+            let [a, b, ..] = (device * *t).as_coeffs();
+            a.hypot(b) * 1000.0
+        });
         let mut moved = placed.clone();
-        rules.glyph_origins(&mut moved);
+        rules.glyph_origins(&mut moved, em);
         let back = device.inverse();
         transforms
             .iter()

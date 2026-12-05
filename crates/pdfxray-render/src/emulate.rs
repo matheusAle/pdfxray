@@ -7,14 +7,19 @@
 //! draw on this Mac. The viewer sets the rules that place geometry on that pixel grid, following
 //! `docs/pdf-rendering-rounding-windows.md`:
 //!
-//! * **Chrome and Edge** draw with `PDFium`. Positions stay floats, with no snapping or overlap.
-//!   A rectangular clip grows out to whole pixels (`GetOuterRect`). Each glyph's origin is
-//!   rounded to the nearest pixel. An axis-aligned image covers a whole number of pixels, `ceil`
-//!   of its size, starting at the floor or ceiling of its edge, whichever moves it less
-//!   (`MatchFloatRange`). Thin lines: no stroke is narrower than one device pixel, a fill that
-//!   encloses no area is a 1 pixel line at a quarter of its opacity, a segment that goes nowhere
-//!   is nudged a pixel to the right, and a dash cycle under 0.1 px draws solid (a dash under a
-//!   millionth becomes 0.1 px).
+//! * **Chrome and Edge** draw with `PDFium`. Positions stay floats, with no overlap. A glyph
+//!   starts on a fraction of a pixel across, finer the smaller the text
+//!   ([`pdfium_glyph_origin`]), and on a whole pixel down: measured from `PDFium` itself on an
+//!   opaque page, where the document's section 2.9 says each is rounded. An axis-aligned
+//!   rectangle (a closed path: `PDFium` draws one left open after its fourth corner as any
+//!   other shape) filled on its own, not stroked with the same path as the `B` operators do,
+//!   covers whole pixels ([`filled_rect`]): shapes that meet between two pixels leave no seam.
+//!   A closed rectangular clip grows out to whole pixels (`GetOuterRect`). An axis-aligned
+//!   image covers a whole number of pixels, `ceil` of its size, starting at the floor or
+//!   ceiling of its edge, whichever moves it less (`MatchFloatRange`). Thin lines: no stroke is
+//!   narrower than one device pixel, a fill that encloses no area is a 1 pixel line at a
+//!   quarter of its opacity, a segment that goes nowhere is nudged a pixel to the right, and a
+//!   dash cycle under 0.1 px draws solid (a dash under a millionth becomes 0.1 px).
 //! * **Acrobat** draws with Adobe's AGM. A coordinate within 0.0001 px of a whole pixel snaps to
 //!   it (`SnapToPureTolerance`). Fills reach 0.01 px past their edges (`PixelOverlap`). Stroke
 //!   adjustment puts a straight stroke's edges on the nearest pixel boundaries, at least a
@@ -46,10 +51,15 @@
 //! (dash conversion among them), integer rasteriser precision, `CoolType`'s own hinter and its
 //! dynamic anti-aliasing (`ClearType`-like subpixel text among it), anti-aliasing and
 //! blending arithmetic (every viewer here is drawn with pdfxray's), knockout groups, the GPU's
-//! colour-managed shaders and the seams where its output meets GDI's, `PDFium`'s 64-level
-//! nesting limit (hayro stops at 50), `PDFium`'s endpoint snapping under the `SA` flag (hayro does not read it), its
-//! knockout of a path's semi-transparent stroke over its own fill, and its legacy truncating
-//! rectangles.
+//! colour-managed shaders and the seams where its output meets GDI's, and of `PDFium`: its
+//! 64-level nesting limit (hayro stops at 50), its endpoint snapping under the `SA` flag (hayro
+//! does not read it), its knockout of a path's semi-transparent stroke over its own fill, its
+//! legacy truncating rectangles, and its whole-pixel fill of a rectangle filled with `f` and
+//! then stroked with `S` on the same path (hayro's interpreter draws `B` the same way, a fill
+//! then a stroke, so that fill is drawn where it falls, as `B`'s is).
+//!
+//! Type 3 glyphs stay where their run puts them under every viewer: measured for `PDFium`,
+//! assumed for Acrobat, whose text grid is only known for outline fonts.
 
 use std::fmt;
 
@@ -310,8 +320,8 @@ impl Rules {
 }
 
 impl PixelRules for Rules {
-    fn fill(&self, path: &mut BezPath) {
-        self.get().fill(path);
+    fn fill(&self, path: &mut BezPath, stroked: bool) {
+        self.get().fill(path, stroked);
     }
 
     fn fill_overlap(&self) -> f64 {
@@ -330,8 +340,8 @@ impl PixelRules for Rules {
         self.get().clip(path);
     }
 
-    fn glyph_origins(&self, origins: &mut [Point]) {
-        self.get().glyph_origins(origins);
+    fn glyph_origins(&self, origins: &mut [Point], em: f64) {
+        self.get().glyph_origins(origins, em);
     }
 
     fn image(&self, transform: Affine, width: u32, height: u32) -> Affine {
@@ -368,8 +378,8 @@ impl PixelRules for Supersampled<'_> {
         self.inner.active()
     }
 
-    fn fill(&self, path: &mut BezPath) {
-        self.on_device(path, |device| self.inner.fill(device));
+    fn fill(&self, path: &mut BezPath, stroked: bool) {
+        self.on_device(path, |device| self.inner.fill(device, stroked));
     }
 
     fn fill_overlap(&self) -> f64 {
@@ -403,12 +413,12 @@ impl PixelRules for Supersampled<'_> {
         self.on_device(path, |device| self.inner.clip(device));
     }
 
-    fn glyph_origins(&self, origins: &mut [Point]) {
+    fn glyph_origins(&self, origins: &mut [Point], em: f64) {
         let k = self.factor;
         for origin in origins.iter_mut() {
             *origin = Point::new(origin.x / k, origin.y / k);
         }
-        self.inner.glyph_origins(origins);
+        self.inner.glyph_origins(origins, em / k);
         for origin in origins.iter_mut() {
             *origin = Point::new(origin.x * k, origin.y * k);
         }
@@ -457,6 +467,15 @@ impl PixelRules for PdfiumRules {
         Some(PDFIUM_THIN_FILL_ALPHA)
     }
 
+    fn fill(&self, path: &mut BezPath, stroked: bool) {
+        if stroked {
+            return;
+        }
+        if let Some(rect) = axis_rect(path) {
+            *path = filled_rect(rect).to_path(0.1);
+        }
+    }
+
     fn stroke(&self, path: &mut BezPath, stroke: &mut DeviceStroke) {
         stroke.width = stroke.width.max(1.0);
         nudge_degenerate_segments(path);
@@ -469,9 +488,9 @@ impl PixelRules for PdfiumRules {
         }
     }
 
-    fn glyph_origins(&self, origins: &mut [Point]) {
+    fn glyph_origins(&self, origins: &mut [Point], em: f64) {
         for origin in origins {
-            *origin = Point::new(origin.x.round(), origin.y.round());
+            *origin = pdfium_glyph_origin(*origin, em);
         }
     }
 
@@ -506,7 +525,7 @@ impl PixelRules for AdobeRules {
         self.prefs.gpu
     }
 
-    fn fill(&self, path: &mut BezPath) {
+    fn fill(&self, path: &mut BezPath, _stroked: bool) {
         map_points(path, snap_to_device);
     }
 
@@ -528,7 +547,7 @@ impl PixelRules for AdobeRules {
         map_points(path, snap_to_device);
     }
 
-    fn glyph_origins(&self, origins: &mut [Point]) {
+    fn glyph_origins(&self, origins: &mut [Point], _em: f64) {
         text_grid(origins);
     }
 
@@ -555,9 +574,82 @@ fn snap_to_device(p: Point) -> Point {
     Point::new(snap(p.x), snap(p.y))
 }
 
+/// How far off a whole pixel a device coordinate may be and still count as on it. Scales are
+/// `f32`s (96 DPI is 1.3333334 px a point), so an edge drawn on a whole pixel arrives a hair
+/// past it, which `floor` and `ceil` would take for a pixel more.
+const DEVICE_NOISE: f64 = 1e-4;
+
+/// `v` rounded down to a whole pixel, `DEVICE_NOISE` below one counting as on it.
+fn floor_px(v: f64) -> f64 {
+    (v + DEVICE_NOISE).floor()
+}
+
+/// `v` rounded up to a whole pixel, `DEVICE_NOISE` above one counting as on it.
+fn ceil_px(v: f64) -> f64 {
+    (v - DEVICE_NOISE).ceil()
+}
+
+/// The whole pixels `PDFium` fills for the axis-aligned rectangle `rect` (device space): its
+/// rectangle fill, unlike other paths, is not anti-aliased. Each axis spans the rectangle's
+/// length rounded up, one pixel at least: the outer whole-pixel rectangle, less the edge pixel
+/// it covers least when that is a pixel too many (the far edge on a tie).
+pub fn filled_rect(rect: Rect) -> Rect {
+    let rect = rect.abs();
+    let axis = |low: f64, high: f64| {
+        let (mut from, mut to) = (floor_px(low), ceil_px(high));
+        let length = ceil_px(high - low).max(1.0);
+        if to - from >= length + 1.0 {
+            if low - from > to - high {
+                from += 1.0;
+            } else {
+                to -= 1.0;
+            }
+        }
+        if to <= from {
+            to = from + 1.0;
+        }
+        (from, to)
+    };
+    let (x0, x1) = axis(rect.x0, rect.x1);
+    let (y0, y1) = axis(rect.y0, rect.y1);
+    Rect::new(x0, y0, x1, y1)
+}
+
+/// Where `PDFium` draws a glyph whose origin falls on `origin` (device space, y down) in a run
+/// `em` device pixels an em across (along its glyphs' x axis, so stretched text counts as
+/// wider): across, down to the nearest of [`pdfium_glyph_steps`] positions a
+/// pixel; down the page, to the pixel boundary below it, or the half pixel under 9 px an em.
+pub fn pdfium_glyph_origin(origin: Point, em: f64) -> Point {
+    let across = pdfium_glyph_steps(em);
+    let down = if em < 9.0 { 2.0 } else { 1.0 };
+    Point::new(
+        floor_px(origin.x * across) / across,
+        ceil_px(origin.y * down) / down,
+    )
+}
+
+/// How many positions within a pixel `PDFium` draws a glyph at across the page, by the run's
+/// size across in device pixels an em: five under 9 px, four under 12, three under 17, two under 34,
+/// and whole pixels from 34 up.
+pub fn pdfium_glyph_steps(em: f64) -> f64 {
+    match em {
+        e if e < 9.0 => 5.0,
+        e if e < 12.0 => 4.0,
+        e if e < 17.0 => 3.0,
+        e if e < 34.0 => 2.0,
+        _ => 1.0,
+    }
+}
+
 /// The smallest whole-pixel rectangle around `rect` (`PDFium`'s `GetOuterRect`).
 pub fn outer_rect(rect: Rect) -> Rect {
-    Rect::new(rect.x0.floor(), rect.y0.floor(), rect.x1.ceil(), rect.y1.ceil())
+    let rect = rect.abs();
+    Rect::new(
+        floor_px(rect.x0),
+        floor_px(rect.y0),
+        ceil_px(rect.x1),
+        ceil_px(rect.y1),
+    )
 }
 
 /// The whole-pixel span `PDFium` gives the range `start..start + length` (`MatchFloatRange`): it
@@ -565,7 +657,7 @@ pub fn outer_rect(rect: Rect) -> Rect {
 /// leaves its two ends nearer to the range's (the floor on a tie).
 pub fn match_float_range(start: f64, length: f64) -> (f64, f64) {
     let end = start + length;
-    let length = length.ceil();
+    let length = ceil_px(length);
     let error = |s: f64| (s - start).abs() + (s + length - end).abs();
     let (down, up) = (start.floor(), start.ceil());
     let start = if error(up) < error(down) { up } else { down };
@@ -772,17 +864,26 @@ fn is_polyline(path: &BezPath) -> bool {
         .all(|el| matches!(el, PathEl::MoveTo(_) | PathEl::LineTo(_) | PathEl::ClosePath))
 }
 
-/// The rectangle `path` is, if it is one subpath of straight segments on two x and two y
-/// values.
+/// The rectangle `path` is, if it is one closed subpath of straight segments on two x and two
+/// y values: four corners closed with `h`, or five whose last is back on the first. `PDFium`
+/// draws a rectangle left open after its fourth corner as any other shape.
 fn axis_rect(path: &BezPath) -> Option<Rect> {
+    let elements = path.elements();
     let mut points = Vec::with_capacity(5);
-    for (i, el) in path.elements().iter().enumerate() {
+    for (i, el) in elements.iter().enumerate() {
         match el {
             PathEl::MoveTo(p) if i == 0 => points.push(*p),
             PathEl::LineTo(p) if i > 0 => points.push(*p),
-            PathEl::ClosePath => {}
+            PathEl::ClosePath if i + 1 == elements.len() => {}
             _ => return None,
         }
+    }
+    let closed = match points.as_slice() {
+        [first, .., last] if points.len() == 5 => first.distance(*last) < 1e-9,
+        _ => matches!(elements.last(), Some(PathEl::ClosePath)),
+    };
+    if !closed {
+        return None;
     }
     let bounds = path.bounding_box();
     let on_edge = |v: f64, a: f64, b: f64| (v - a).abs() < 1e-9 || (v - b).abs() < 1e-9;
@@ -889,6 +990,145 @@ mod tests {
         let before = triangle.clone();
         PdfiumRules::new().clip(&mut triangle);
         assert_eq!(triangle, before);
+    }
+
+    #[test]
+    fn pdfium_fills_a_rectangle_on_whole_pixels_its_length_rounded_up() {
+        // x 10.4 .. 20.2 is 9.8 long: 10 px. The outer 10 .. 21 is one too many; column 10 is
+        // 60 % covered and column 20 only 20 %, so column 20 goes. y 5.7 .. 6.0 is one pixel.
+        assert_eq!(
+            filled_rect(Rect::new(10.4, 5.7, 20.2, 6.0)),
+            Rect::new(10.0, 5.0, 20.0, 6.0)
+        );
+        // 0.5 .. 10.5 on both axes: 10 px, the two edge pixels half covered; the far one goes.
+        assert_eq!(
+            filled_rect(Rect::new(0.5, 0.5, 10.5, 10.5)),
+            Rect::new(0.0, 0.0, 10.0, 10.0)
+        );
+        // 20 .. 50.5 is 30.5 long: 31 px, all of its outer span 20 .. 51. 50.5 .. 80.5 is 30
+        // long: a tie again, so the far pixel goes.
+        assert_eq!(
+            filled_rect(Rect::new(20.0, 50.5, 50.5, 80.5)),
+            Rect::new(20.0, 50.0, 51.0, 80.0)
+        );
+        // No length, or a sliver, is one pixel; a sliver across a pixel boundary keeps the pixel
+        // it covers more of (6.95 .. 7.1: 0.05 of pixel 6, 0.1 of pixel 7).
+        assert_eq!(
+            filled_rect(Rect::new(3.0, 3.3, 3.0, 3.3)),
+            Rect::new(3.0, 3.0, 4.0, 4.0)
+        );
+        assert_eq!(
+            filled_rect(Rect::new(7.2, 6.95, 7.25, 7.1)),
+            Rect::new(7.0, 7.0, 8.0, 8.0)
+        );
+        // Smoke: a rectangle already on whole pixels is unchanged.
+        let whole = Rect::new(4.0, 8.0, 12.0, 9.0);
+        assert_eq!(filled_rect(whole), whole);
+    }
+
+    #[test]
+    fn pdfium_fills_a_rectangle_on_whole_pixels_unless_the_same_path_is_stroked() {
+        let rect = Rect::new(10.4, 5.7, 20.2, 6.0);
+        let mut alone = rect.to_path(0.1);
+        let mut stroked = rect.to_path(0.1);
+
+        PdfiumRules::new().fill(&mut alone, false);
+        PdfiumRules::new().fill(&mut stroked, true);
+
+        assert_eq!(alone, filled_rect(rect).to_path(0.1));
+        assert_eq!(stroked, rect.to_path(0.1));
+        // Smoke: a path that is not a rectangle is left as it is either way.
+        let mut triangle = BezPath::new();
+        triangle.move_to((0.5, 0.5));
+        triangle.line_to((9.5, 0.5));
+        triangle.line_to((0.5, 9.5));
+        triangle.close_path();
+        let before = triangle.clone();
+        PdfiumRules::new().fill(&mut triangle, false);
+        assert_eq!(triangle, before);
+        PdfiumRules::new().fill(&mut triangle, true);
+        assert_eq!(triangle, before);
+    }
+
+    /// The path through `points`, closed with `h` when `close` is set.
+    fn polyline(points: &[(f64, f64)], close: bool) -> BezPath {
+        let mut path = BezPath::new();
+        path.move_to(points[0]);
+        for &p in &points[1..] {
+            path.line_to(p);
+        }
+        if close {
+            path.close_path();
+        }
+        path
+    }
+
+    /// `path` as `PDFium`'s rules fill it (not stroked) and clip to it.
+    fn filled_and_clipped(path: &BezPath) -> (BezPath, BezPath) {
+        let (mut fill, mut clip) = (path.clone(), path.clone());
+        PdfiumRules::new().fill(&mut fill, false);
+        PdfiumRules::new().clip(&mut clip);
+        (fill, clip)
+    }
+
+    #[test]
+    fn pdfium_takes_a_path_for_a_rectangle_only_when_it_is_closed() {
+        // x 10.4 .. 20.2, y 10 .. 90 in device pixels, its corners in either direction.
+        let corners = [(10.4, 10.0), (20.2, 10.0), (20.2, 90.0), (10.4, 90.0)];
+        let back = [
+            (10.4, 10.0),
+            (20.2, 10.0),
+            (20.2, 90.0),
+            (10.4, 90.0),
+            (10.4, 10.0),
+        ];
+        let counter = [(10.4, 10.0), (10.4, 90.0), (20.2, 90.0), (20.2, 10.0)];
+        // Filled on whole pixels (10 .. 20, 9.8 px rounded up); clipped grown out (10 .. 21).
+        let snapped = (
+            Rect::new(10.0, 10.0, 20.0, 90.0).to_path(0.1),
+            Rect::new(10.0, 10.0, 21.0, 90.0).to_path(0.1),
+        );
+
+        // Four corners closed with `h`, five back at the start with or without `h`, and the
+        // other way round: all rectangles.
+        assert_eq!(filled_and_clipped(&polyline(&corners, true)), snapped);
+        assert_eq!(filled_and_clipped(&polyline(&back, false)), snapped);
+        assert_eq!(filled_and_clipped(&polyline(&back, true)), snapped);
+        assert_eq!(filled_and_clipped(&polyline(&counter, true)), snapped);
+        // Four corners left open: a shape like any other, filled and clipped where it is.
+        let open = polyline(&corners, false);
+        assert_eq!(filled_and_clipped(&open), (open.clone(), open.clone()));
+        // Smoke: five points whose last is not the first (back down the left side to y 50) are
+        // not closed either, even with every side along an axis.
+        let short = [
+            (10.4, 10.0),
+            (20.2, 10.0),
+            (20.2, 90.0),
+            (10.4, 90.0),
+            (10.4, 50.0),
+        ];
+        let short = polyline(&short, false);
+        assert_eq!(filled_and_clipped(&short), (short.clone(), short.clone()));
+    }
+
+    #[test]
+    fn acrobat_snaps_a_fill_the_same_whether_or_not_it_is_stroked() {
+        // Corners within a ten-thousandth of a pixel of the grid, and one half a pixel off.
+        let rect = Rect::new(10.00005, 5.5, 19.99995, 8.0);
+        let mut alone = rect.to_path(0.1);
+        let mut stroked = rect.to_path(0.1);
+        let acrobat = AdobeRules::new(AcrobatPrefs::default());
+
+        acrobat.fill(&mut alone, false);
+        acrobat.fill(&mut stroked, true);
+
+        assert_eq!(alone, Rect::new(10.0, 5.5, 20.0, 8.0).to_path(0.1));
+        assert_eq!(stroked, alone);
+        // Smoke: PDFium, unlike Acrobat, tells the two apart.
+        let (mut pdfium_alone, mut pdfium_stroked) = (rect.to_path(0.1), rect.to_path(0.1));
+        PdfiumRules::new().fill(&mut pdfium_alone, false);
+        PdfiumRules::new().fill(&mut pdfium_stroked, true);
+        assert_ne!(pdfium_alone, pdfium_stroked);
     }
 
     #[test]
@@ -1082,10 +1322,73 @@ mod tests {
         let mut tight = [Point::new(0.0, 0.0), Point::new(0.3, 0.0)];
         text_grid(&mut tight);
         assert_eq!(tight[1].x, 0.3);
-        // Smoke: PDFium rounds each origin on its own, so it never falls behind.
+        // Smoke: PDFium places each origin on its own, so nothing carries: at 20 px an em, on
+        // the half pixel at or before it, and on the pixel boundary below it.
         let mut pdfium = [10.3, 17.7, 25.1, 32.5].map(|x| Point::new(x, 50.6));
-        PdfiumRules::new().glyph_origins(&mut pdfium);
-        assert_eq!(pdfium.map(|p| p.x), [10.0, 18.0, 25.0, 33.0]);
+        PdfiumRules::new().glyph_origins(&mut pdfium, 20.0);
+        assert_eq!(pdfium.map(|p| p.x), [10.0, 17.5, 25.0, 32.5]);
+        assert_eq!(pdfium.map(|p| p.y), [51.0; 4]);
+    }
+
+    #[test]
+    fn pdfium_places_glyphs_on_fewer_steps_a_pixel_as_they_grow() {
+        let ems = [8.99, 9.0, 11.99, 12.0, 16.99, 17.0, 33.99, 34.0];
+
+        let steps = ems.map(pdfium_glyph_steps);
+
+        assert_eq!(steps, [5.0, 4.0, 4.0, 3.0, 3.0, 2.0, 2.0, 1.0]);
+        // Smoke: the smallest and largest runs keep the end steps.
+        assert_eq!([0.5, 200.0].map(pdfium_glyph_steps), [5.0, 1.0]);
+    }
+
+    #[test]
+    fn pdfium_floors_a_glyph_across_to_its_step_and_ceils_it_down_to_a_pixel() {
+        // The same origin at each size: x 10.74 floors to 10.6 (fifths), 10.5 (quarters),
+        // 10.666… (thirds), 10.5 (halves) and 10 (whole pixels). y 50.2 ceils to 50.5 under 9 px
+        // an em, to 51 from 9 up.
+        let origin = Point::new(10.74, 50.2);
+        let at = |em| pdfium_glyph_origin(origin, em);
+
+        assert_eq!(at(6.0), Point::new(10.6, 50.5));
+        assert_eq!(at(10.0), Point::new(10.5, 51.0));
+        assert_eq!(at(14.0), Point::new(32.0 / 3.0, 51.0));
+        assert_eq!(at(20.0), Point::new(10.5, 51.0));
+        assert_eq!(at(40.0), Point::new(10.0, 51.0));
+        // Under 9 px an em, y past the half pixel goes on to the next pixel.
+        assert_eq!(
+            pdfium_glyph_origin(Point::new(10.0, 50.6), 6.0),
+            Point::new(10.0, 51.0)
+        );
+        // A hair under a step, or over a pixel boundary, is on it (f32 scales add such noise).
+        assert_eq!(
+            pdfium_glyph_origin(Point::new(10.499_999_9, 50.000_000_1), 20.0),
+            Point::new(10.5, 50.0)
+        );
+        // Smoke: an origin on whole pixels stays at every size.
+        let whole = Point::new(12.0, 40.0);
+        assert_eq!(
+            [6.0, 10.0, 14.0, 20.0, 40.0].map(|em| pdfium_glyph_origin(whole, em)),
+            [whole; 5]
+        );
+    }
+
+    #[test]
+    fn pdfium_takes_a_hair_off_a_whole_pixel_for_the_pixel_itself() {
+        // 9 .. 18 pt at 96 DPI, 1.3333334 px a point: 12.0000003 .. 24.0000006 px and the like.
+        let noisy = Rect::new(12.000_000_3, 13.999_999_7, 24.000_000_6, 120.000_000_4);
+        let whole = Rect::new(12.0, 14.0, 24.0, 120.0);
+
+        assert_eq!(filled_rect(noisy), whole);
+        assert_eq!(outer_rect(noisy), whole);
+        assert_eq!(match_float_range(12.000_000_3, 12.000_000_3), (12.0, 12.0));
+        // A rectangle given from its far corner is the same rectangle.
+        let flipped = Rect::new(24.000_000_6, 120.000_000_4, 12.000_000_3, 13.999_999_7);
+        assert_eq!(filled_rect(flipped), whole);
+        assert_eq!(outer_rect(flipped), whole);
+        // Smoke: a thousandth of a pixel is not noise; it takes the next pixel.
+        let past = Rect::new(12.0, 14.0, 24.001, 120.0);
+        assert_eq!(outer_rect(past), Rect::new(12.0, 14.0, 25.0, 120.0));
+        assert_eq!(match_float_range(12.0, 12.001), (12.0, 13.0));
     }
 
     #[test]
