@@ -436,16 +436,14 @@ DirectWrite or ClearType).
 In LCD mode, X positions are floored (not rounded) to align with the sub-pixel
 grid.
 
-> **Measured (pdfxray).** Grey-scale glyph positions differ from the table and between builds.
-> PDFium 133.0.6899.0 (pypdfium2) rounds x to a whole pixel. PDFium 158.0.8125.0 floors x to a
-> fraction of a pixel that depends on the run's size across, in device pixels an em along the
-> glyphs' x axis (a fifth under 9 px, a quarter under 12, a third under 17, a half under 34, a
-> whole pixel from 34 up; `Tz` and a stretched text matrix count), and puts y on the pixel
-> boundary below (a half pixel under 9 px). Measured on an opaque bitmap (`FPDFBitmap_BGRx`);
-> on one with alpha, x goes to thirds at every size and y is rounded. Type 3 glyphs are not
-> moved. The same at scales 1 to 2.5
-> and for every glyph tried. pdfxray's emulation follows 158, the newer build. Measured one
-> glyph at a time: how `AdjustGlyphSpace` moves the glyphs of a longer run was not measured.
+> **Measured (pdfxray).** Grey-scale glyph positions differ from the table. PDFium
+> 158.0.8125.0 floors x to a third of a pixel and rounds y to the nearest pixel (a half going
+> down the page), at every size, for stretched text too, on Linux and on macOS. Type 3 glyphs
+> are not moved. Two builds differ: pypdfium2's 133.0.6899.0 rounds x to whole pixels, and the
+> macOS build of 158 drawing on an opaque bitmap (`FPDFBitmap_BGRx`) takes another path, with
+> finer steps for smaller text; presumably neither is what a Windows build does. pdfxray's emulation follows
+> the platform-neutral 158 behaviour. Measured one glyph at a time: how `AdjustGlyphSpace`
+> moves the glyphs of a longer run was not measured.
 
 #### Glyph Spacing Drift Compensation
 

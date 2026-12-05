@@ -12,12 +12,9 @@ use pdfxray. A release cannot be published without one (see `docs/releasing.md`)
 
 - **Chrome and Edge emulation, checked against PDFium's own renders.** A rectangle filled
   without an outline now covers whole pixels, as PDFium draws it, so coloured strips and cells
-  that meet between two pixels no longer show a lighter seam. Glyphs start on fractions of a
-  pixel across the page (finer for smaller text, whole pixels from 34 px an em) and on whole
-  pixels down it, as PDFium places them, instead of on whole pixels both ways. A cell filled
-  and outlined in one go is still drawn where it falls.
-- The PDFium reference render (`render --reference pdfium`) draws the page on an opaque white
-  background, as Chrome does, so its text lands where Chrome puts it.
+  that meet between two pixels no longer show a lighter seam. Glyphs start on a third of a
+  pixel across the page and on a whole pixel down it, as PDFium places them, instead of on
+  whole pixels both ways. A cell filled and outlined in one go is still drawn where it falls.
 
 ### Fixed
 

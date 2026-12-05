@@ -110,14 +110,8 @@ impl Renderer<'_> {
             return transforms;
         }
         let placed: Vec<Point> = transforms.iter().map(|t| device * (*t * Point::ZERO)).collect();
-        // The run's size across: the length of its first glyph's x axis in device pixels, at
-        // 1000 glyph units an em.
-        let em = transforms.first().map_or(0.0, |t| {
-            let [a, b, ..] = (device * *t).as_coeffs();
-            a.hypot(b) * 1000.0
-        });
         let mut moved = placed.clone();
-        rules.glyph_origins(&mut moved, em);
+        rules.glyph_origins(&mut moved);
         let back = device.inverse();
         transforms
             .iter()

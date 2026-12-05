@@ -49,9 +49,9 @@ pub trait PixelRules {
     /// A clip path about to be pushed.
     fn clip(&self, _path: &mut BezPath) {}
 
-    /// The origins of one run's glyphs, in the order they are drawn. `em` is the run's size
-    /// across: device pixels per em along its glyphs' x axis. Not called for Type 3 glyphs.
-    fn glyph_origins(&self, _origins: &mut [Point], _em: f64) {}
+    /// The origins of one run's glyphs, in the order they are drawn. Not called for Type 3
+    /// glyphs.
+    fn glyph_origins(&self, _origins: &mut [Point]) {}
 
     /// `glyph`'s outline as the viewer draws it at `device` (glyph space to device pixels, the
     /// glyph's origin already placed): hinted to the pixel grid, in the glyph space of

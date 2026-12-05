@@ -39,11 +39,10 @@ cannot be added from outside the crate.
   stroke; so do the end of `render_into_with` and of a soft mask's drawing (`src/mask.rs`).
 - `src/clip.rs`: clip paths and clip rectangles go through the rules.
 - `src/glyph.rs`: each run's glyph transforms are computed once, moved to the origins the rules
-  give (told the run's size across, device pixels an em along its first glyph's x axis), and used
-  wherever the run's own transforms were; a run of Type 3 glyphs stays where it is. A glyph's
-  outline is the one the rules give for its device transform (`PixelRules::glyph_outline`, a
-  hinted outline), when they give one. A stroked Type 3 glyph's content is drawn without the
-  rules, as a filled one's is.
+  give, and used wherever the run's own transforms were; a run of Type 3 glyphs stays where it is.
+  A glyph's outline is the one the rules give for its device transform
+  (`PixelRules::glyph_outline`, a hinted outline), when they give one. A stroked Type 3 glyph's
+  content is drawn without the rules, as a filled one's is.
 - `src/image.rs`: an image's transform goes through the rules.
 - `src/mask.rs`: `GlobalState` has a lifetime.
 - `Cargo.toml`: the example (not shipped) is dropped.

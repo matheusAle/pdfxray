@@ -109,6 +109,8 @@ fn snapshot_measure_tool_with_a_line() {
     open_fixture(&mut harness, "minimal-one-page");
     harness.state_mut().state.set_zoom(1.0);
     harness.run();
+    // The canvas settles with its render: read where it is only after that.
+    wait_for_render(&mut harness);
     the(&harness, Region::Center, Role::Button, "Measure").click();
     harness.run();
     let origin = harness

@@ -191,19 +191,16 @@ The page is then drawn at that screen's device pixels, `zoom × DPI / 72` per po
 says how many and how big the page is), and each viewer puts what lands between two pixels
 where it puts it:
 
-* **PDFium** (Chrome, Edge): each glyph starts on a fraction of a pixel across the page, a fifth
-  of one for text under 9 px an em across (stretched text counts as wider), a quarter under 12 px,
-  a third under 17 px, a half under 34 px and a whole pixel from 34 px up, and on a whole pixel
-  down it (a half pixel under 9 px). A rectangle filled without an outline covers whole pixels,
-  its size rounded up, so strips that meet between two pixels leave no seam; a rectangle filled
-  and outlined in one go (a table cell with its border) is drawn where it falls. A rectangular
-  clip grows out to whole pixels, and an upright image covers a whole number of pixels. A
-  rectangle whose outline is left open after its fourth corner is drawn as any other shape, as
-  PDFium draws it. No stroke is drawn under one device pixel wide (a 0.1 pt line looks like a 0.5
-  pt one), a fill that encloses no area (a line drawn there and back) is a 1 px line at a quarter
-  of its opacity, a segment that goes nowhere is nudged a pixel right so it still shows, and a
-  dash pattern under 0.1 px a cycle is drawn solid. No other snapping, no overlap between fills,
-  no stroke adjustment.
+* **PDFium** (Chrome, Edge): each glyph starts on a third of a pixel across the page and on a
+  whole pixel down it. A rectangle filled without an outline covers whole pixels, its size rounded
+  up, so strips that meet between two pixels leave no seam; a rectangle filled and outlined in one
+  go (a table cell with its border) is drawn where it falls. A rectangular clip grows out to whole
+  pixels, and an upright image covers a whole number of pixels. A rectangle whose outline is left
+  open after its fourth corner is drawn as any other shape, as PDFium draws it. No stroke is drawn
+  under one device pixel wide (a 0.1 pt line looks like a 0.5 pt one), a fill that encloses no
+  area (a line drawn there and back) is a 1 px line at a quarter of its opacity, a segment that
+  goes nowhere is nudged a pixel right so it still shows, and a dash pattern under 0.1 px a cycle
+  is drawn solid. No other snapping, no overlap between fills, no stroke adjustment.
 * **Acrobat** snaps a coordinate within 0.0001 px of a pixel onto it, lets fills overlap by
   0.01 px, starts each text run on a pixel and rounds each glyph's advance (but never to zero),
   so a long run can drift. Stroke adjustment puts a straight stroke's edges on the nearest pixel

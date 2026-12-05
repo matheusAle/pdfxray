@@ -522,18 +522,18 @@ fn changes(draw: impl Fn(u32) -> RenderedPage) -> Vec<u32> {
 /// operators that set its font, size and matrix, with `X` and `Y` where its origin goes.
 type Run = (&'static str, f32, &'static str);
 
-/// The runs the glyph-step test moves: Helvetica's `o` at 6, 10, 14, 20 and 40 px an em, then
-/// runs whose size across is not their size down (horizontal scaling, a stretched or squashed
-/// text matrix), one drawn at scale 2, and a Type 3 glyph.
+/// The runs the glyph-step test moves: Helvetica's `o` at 6, 10, 14, 20 and 40 px an em, runs
+/// whose size across is not their size down (horizontal scaling, a stretched or squashed text
+/// matrix), one drawn at scale 2, and a Type 3 glyph.
 const RUNS: [Run; 11] = [
     ("6 px", 1.0, "/F1 6 Tf X Y Td (o)"),
     ("10 px", 1.0, "/F1 10 Tf X Y Td (o)"),
     ("14 px", 1.0, "/F1 14 Tf X Y Td (o)"),
     ("20 px", 1.0, "/F1 20 Tf X Y Td (o)"),
     ("40 px", 1.0, "/F1 40 Tf X Y Td (o)"),
-    // 20 px down, 10 across.
+    // 10 px across, 20 down.
     ("20 pt at 50 Tz", 1.0, "/F1 20 Tf 50 Tz X Y Td (o)"),
-    // 10 px down, 20 across.
+    // 20 px across, 10 down.
     ("10 pt, 2 0 0 1 Tm", 1.0, "/F1 10 Tf 2 0 0 1 X Y Tm (o)"),
     // 10 px across, 30 down.
     ("10 pt, 1 0 0 3 Tm", 1.0, "/F1 10 Tf 1 0 0 3 X Y Tm (o)"),
@@ -547,11 +547,13 @@ const RUNS: [Run; 11] = [
 #[test]
 fn chrome_emulation_moves_a_glyph_at_the_steps_pdfium_does() {
     let Some(renderer) = renderer() else { return };
-    // Each run stepped across one device pixel in 0.05 px steps: across from x 30, and up from
-    // y 50 (down the bitmap). The two engines draw different Helvetica substitutes, so their
-    // pictures differ; where each picture changes says where each places the glyph.
+    // Each run stepped across one device pixel in 0.05 px steps, 0.01 px off the grid so no
+    // sample falls on a tie (PDFium's builds round an exact half differently, through f32
+    // noise): across from x 30.01, and up from y 50.01, so down the bitmap from 49.99 px. The
+    // two engines draw different Helvetica substitutes, so their pictures differ; where each
+    // picture changes says where each places the glyph.
     let at = |(_, scale, show): Run, across: bool, k: u32| {
-        let step = f64::from(k) * 0.05 / f64::from(scale);
+        let step = (0.01 + f64::from(k) * 0.05) / f64::from(scale);
         let (x, y) = if across {
             (30.0 + step, 50.0)
         } else {
@@ -579,24 +581,22 @@ fn chrome_emulation_moves_a_glyph_at_the_steps_pdfium_does() {
     }
 
     assert_eq!(ours, theirs);
-    // Where the glyph moves across, by its size across: every fifth of a pixel at 6 px, a
-    // quarter at 10 (50 Tz, 1 0 0 3), a half at 20 (2 0 0 1, and 10 pt at scale 2), a whole pixel at 40
-    // (1 0 0 0.25). Down at 6 px it moves every half pixel. A Type 3 glyph moves at every step.
-    let across = |name: &str| {
-        ours.iter()
-            .find(|(n, axis, _)| *n == name && *axis == "x")
-            .map(|(_, _, steps)| steps.clone())
-            .unwrap()
-    };
-    assert_eq!(across("6 px"), [4, 8, 12, 16, 20]);
-    assert_eq!(across("20 pt at 50 Tz"), [5, 10, 15, 20]);
-    assert_eq!(across("10 pt, 2 0 0 1 Tm"), [10, 20]);
-    assert_eq!(across("10 pt, 1 0 0 3 Tm"), [5, 10, 15, 20]);
-    assert_eq!(across("40 pt, 1 0 0 0.25 Tm"), [20]);
-    assert_eq!(across("10 pt at scale 2"), [10, 20]);
-    assert_eq!(across("Type 3 at 20 pt"), (1..=20).collect::<Vec<_>>());
-    assert_eq!(ours[1], ("6 px", "y", vec![10, 20]));
+    // At every size and stretch, a glyph moves across at each third of a pixel (0.01 + 0.05 k
+    // passes 1/3 at k 7, 2/3 at 14, 1 at 20), and down once, at the half (49.99 − 0.05 k passes
+    // 49.5 at k 10). A Type 3 glyph moves at every step.
+    let every: Vec<u32> = (1..=20).collect();
+    let expected: Vec<(&str, &str, Vec<u32>)> = RUNS
+        .iter()
+        .flat_map(|&(name, _, _)| {
+            if name.starts_with("Type 3") {
+                [(name, "x", every.clone()), (name, "y", every.clone())]
+            } else {
+                [(name, "x", vec![7, 14, 20]), (name, "y", vec![10])]
+            }
+        })
+        .collect();
+    assert_eq!(ours, expected);
     // Smoke: pdfxray's own drawing moves the glyph at every step.
     let own = changes(|k| render_page(&at(RUNS[3], true, k), 0, &RenderSpec::new(1.0)).unwrap());
-    assert_eq!(own, (1..=20).collect::<Vec<_>>());
+    assert_eq!(own, every);
 }

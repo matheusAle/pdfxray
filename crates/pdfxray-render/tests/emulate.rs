@@ -135,7 +135,7 @@ fn glyphs_at(xs: &[f64], y: f64, viewer: Option<Viewer>) -> RenderedPage {
 }
 
 #[test]
-fn chrome_puts_each_glyph_on_a_half_pixel_and_acrobat_rounds_each_advance() {
+fn chrome_puts_each_glyph_on_a_third_of_a_pixel_and_acrobat_rounds_each_advance() {
     // Four `I`s from x 10.4, 30.3, 5.4 pt apart (Helvetica's I is 5.56 pt at 20 pt, less 0.16
     // of character spacing): at 10.4, 15.8, 21.2, 26.6, on pixel row 69.7.
     let doc = page("BT /F1 20 Tf -0.16 Tc 10.4 30.3 Td (IIII) Tj ET");
@@ -144,17 +144,18 @@ fn chrome_puts_each_glyph_on_a_half_pixel_and_acrobat_rounds_each_advance() {
     let edge = draw(&doc, Some(Viewer::Edge));
     let acrobat = draw(&doc, Some(Viewer::Acrobat));
 
-    // PDFium, at 20 px an em, floors each x to a half pixel on its own (10, 15.5, 21, 26.5) and
-    // ceils y to the pixel below (row 70, page y 30).
-    let halves = [10.0, 15.5, 21.0, 26.5];
-    assert_eq!(chrome.rgba, glyphs_at(&halves, 30.0, None).rgba);
+    // PDFium floors each x to a third of a pixel on its own (31, 47, 63 and 79 thirds) and
+    // rounds y to the nearest pixel (row 70, page y 30).
+    let thirds = [31.0 / 3.0, 47.0 / 3.0, 21.0, 79.0 / 3.0];
+    assert_eq!(chrome.rgba, glyphs_at(&thirds, 30.0, None).rgba);
     // Acrobat starts on the grid and adds the rounded advance, 5, each time: 10, 15, 20, 25.
     let rounded = [10.0, 15.0, 20.0, 25.0];
     assert_eq!(acrobat.rgba, glyphs_at(&rounded, 30.0, None).rgba);
     // Edge is Chromium's viewer.
     assert_eq!(edge.rgba, chrome.rgba);
-    // Smoke: neither where the glyphs fall nor on whole pixels.
+    // Smoke: neither where the glyphs fall, nor on half or whole pixels.
     assert_ne!(chrome.rgba, glyphs_at(&[10.4, 15.8, 21.2, 26.6], 30.3, None).rgba);
+    assert_ne!(chrome.rgba, glyphs_at(&[10.0, 15.5, 21.0, 26.5], 30.0, None).rgba);
     assert_ne!(chrome.rgba, glyphs_at(&[10.0, 16.0, 21.0, 27.0], 30.0, None).rgba);
 }
 
@@ -328,8 +329,8 @@ fn blur(page: &RenderedPage) -> f64 {
 fn acrobat_and_chrome_hint_upright_text_so_its_stems_land_on_whole_pixels() {
     // At 96 DPI, 4/3 px a point: 9 pt text (12 px an em) from a fraction of a pixel, and
     // 7.5 pt text (10 px an em) from x 10.5, y 50.5 pt (pixel 14, 66) whose 0.6 em advance is
-    // 6 px, so each glyph starts on a whole pixel: on PDFium's quarter-pixel steps at that size,
-    // where it leaves them.
+    // 6 px, so each glyph starts on a whole pixel: on PDFium's thirds of a pixel, where it
+    // leaves them.
     let doc = mono_page("BT /F2 9 Tf 10.3 50.4 Td (Hamburgefonstiv 0123) Tj ET");
     let on_grid = mono_page("BT /F2 7.5 Tf 10.5 50.5 Td (Hamburgefonstiv 0123) Tj ET");
 
@@ -942,31 +943,38 @@ fn one_glyph(show: &str, viewer: Option<Viewer>) -> RenderedPage {
 }
 
 #[test]
-fn chrome_steps_a_stretched_run_by_its_size_across() {
-    // Each run from x 10.8, on pixel row 70. Its size across sets PDFium's steps: 10 pt
-    // stretched twice across is 20 px (halves: 10.5); 20 pt at 50 % scaling, and 10 pt three
-    // times as tall, are 10 px across (quarters: 10.75). By the area of an em, they would be
-    // 14.1 px (thirds: 10.667) and 17.3 px (halves: 10.5).
+fn chrome_steps_stretched_text_in_thirds_too() {
+    // Each run from x 10.8, on pixel row 70: 10 pt stretched twice across (20 px across, 10
+    // down), and 20 pt at 50 % scaling (10 px across, 20 down). PDFium floors both to the third
+    // at 10.667, whatever their size; halves would give 10.5 and quarters 10.75.
+    let third = 32.0 / 3.0;
     let runs = [
-        ("/F1 10 Tf 2 0 0 1 10.8 30 Tm", "/F1 10 Tf 2 0 0 1 10.5 30 Tm"),
-        ("/F1 20 Tf 50 Tz 10.8 30 Td", "/F1 20 Tf 50 Tz 10.75 30 Td"),
-        ("/F1 10 Tf 1 0 0 3 10.8 30 Tm", "/F1 10 Tf 1 0 0 3 10.75 30 Tm"),
+        (
+            "/F1 10 Tf 2 0 0 1 10.8 30 Tm",
+            format!("/F1 10 Tf 2 0 0 1 {third} 30 Tm"),
+        ),
+        (
+            "/F1 20 Tf 50 Tz 10.8 30 Td",
+            format!("/F1 20 Tf 50 Tz {third} 30 Td"),
+        ),
     ];
 
-    for (run, placed) in runs {
+    for (run, placed) in &runs {
         let chrome = one_glyph(run, Some(Viewer::Chrome));
 
-        // As pdfxray draws the glyph at the step PDFium puts it on.
+        // As pdfxray draws the glyph on the third PDFium puts it on.
         assert_eq!(chrome.rgba, one_glyph(placed, None).rgba, "{run}");
-        // Smoke: not where it falls.
+        // Smoke: not where it falls, nor on the quarter a size rule would pick.
         assert_ne!(chrome.rgba, one_glyph(run, None).rgba, "{run}");
+        let quarter = run.replace("10.8", "10.75");
+        assert_ne!(chrome.rgba, one_glyph(&quarter, None).rgba, "{run}");
     }
 }
 
 #[test]
 fn chrome_and_acrobat_leave_a_type3_run_where_it_falls() {
     // Two `a`s from x 10.3, baseline 30.3 (pixel row 69.7): between pixels, and at 20 px an em
-    // between PDFium's half-pixel steps too.
+    // between PDFium's third-of-a-pixel steps too.
     let doc = type3_page("0 0 1 rg BT /T3 20 Tf 10.3 30.3 Td (aa) Tj ET");
     let gdi = AcrobatPrefs {
         gpu: false,
