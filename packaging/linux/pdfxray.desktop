@@ -8,6 +8,6 @@ Exec=pdfxray-app %F
 Icon=pdfxray
 Terminal=false
 MimeType=application/pdf;
-Categories=Development;Graphics;Viewer;
+Categories=Development;Debugger;
 Keywords=PDF;accessibility;tags;debugger;
 StartupWMClass=pdfxray
