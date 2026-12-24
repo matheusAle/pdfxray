@@ -6,6 +6,8 @@ use pdfxray. A release cannot be published without one (see `docs/releasing.md`)
 
 ## [Unreleased]
 
+## [0.9.2] - 2026-12-24
+
 ### Fixed
 
 - On Linux, the menu entry lists pdfxray once, under Development: it named two main
