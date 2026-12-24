@@ -10,6 +10,48 @@ use pdfxray. A release cannot be published without one (see `docs/releasing.md`)
 
 - On Linux, the menu entry lists pdfxray once, under Development: it named two main
   categories, so some desktops showed it twice.
+- An LZW-compressed stream, or an object kept in one, is no longer cut short when its data
+  repeats the clear code.
+- A free cross-reference entry whose next object number is out of range is reported as
+  `xref-entry-malformed` instead of being read as 0 without a word.
+- A file whose `startxref` points nowhere and that has no cross-reference section reports
+  `startxref-wrong` once, not twice.
+- An object stream whose header lists fewer objects than its `/N` says is reported as
+  `objstm-malformed`, however small the stream.
+- An object whose value is a stray word before `endobj` is no longer also reported as
+  `missing-endobj`, and its byte range ends at `endobj`.
+- A damaged string or name right after an object's value, in place of a dictionary key, or in
+  place of a cross-reference entry is reported once, not twice.
+- **Invisible items** no longer marks a spot colour or DeviceN colour at full ink, or an indexed
+  colour, as white-on-white.
+- Emulating Chrome or Edge, a closed path that runs along a rectangle's edges and back without
+  enclosing anything is no longer painted as the whole rectangle.
+- Emulating Acrobat on the GPU, a page too tall to draw with Acrobat's extra samples is drawn
+  as Acrobat's other path draws it, with smooth edges, instead of with hard ones.
+- A font whose `/W` widths run past the largest character code no longer gives widths to the
+  wrong codes: the widths that fit are kept and the rest are dropped.
+- A Type 3 font without `/FirstChar` and `/LastChar` places its glyphs where the page draws
+  them, so the page no longer reports that its text could not be matched.
+- A text operator given more than one string, or `"` given extra numbers, reads the last
+  string, as the page draws it.
+- A font reference whose numbers no file can hold is no longer shown as a different object.
+- A tag's text preview that stops exactly where a child element ends now ends in `…`.
+- The Inspector no longer shows an empty **Content** group for a tag that has no page, no
+  marked content and no text.
+- The Inspector shows a stream's negative `/Length` as the file declares it, instead of 0.
+- The Inspector shows character code 0 as `0 (0x0)` when the page was read without problems,
+  as the glyph details do, instead of "unknown".
+- Selecting an operator, or a finding of a validation run, far down its drawer scrolls it into
+  view; it stayed below the visible rows.
+- A decoded text stream longer than 2,000 lines shows its "… N more lines" note under the list
+  again; it was laid out below the card and never shown.
+- A font's specimen fitted to the centre card no longer lets the card scroll sideways, and
+  shown at 1:1 it keeps the same margin on both sides.
+- Comparing two files, switching the page pairs from **By number** back to **Matched** keeps the
+  page of A on the canvas, even when B's page is paired earlier.
+- The explanation of `trailer-size-inconsistent` no longer names a huge object number, or drops
+  the minus sign, when `/Size` is negative, and one byte after `%%EOF` is explained as "1 byte
+  follows".
 
 ## [0.9.1] - 2026-12-05
 
