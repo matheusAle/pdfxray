@@ -22,10 +22,10 @@ pub(super) fn predict(
     issues: &mut Vec<DecodeIssue>,
     limit: usize,
 ) -> Step {
-    let kind = int_param(parms, b"Predictor", resolve).unwrap_or(1);
-    if kind <= 1 {
+    // No /Predictor, or 1, means none.
+    let Some(kind) = int_param(parms, b"Predictor", resolve).filter(|&k| k > 1) else {
         return step;
-    }
+    };
     let get = |key: &[u8], default: i64| int_param(parms, key, resolve).unwrap_or(default);
     let colors = usize::try_from(get(b"Colors", 1))
         .ok()
@@ -57,7 +57,7 @@ pub(super) fn predict(
     let truncated_row = if predictor.kind == 2 {
         tiff_predict(&mut bytes, &predictor, row_bytes)
     } else {
-        let (out, partial) = png_predict(&bytes, row_bytes, (colors * bits).div_ceil(8).max(1), limit);
+        let (out, partial) = png_predict(&bytes, row_bytes, (colors * bits).div_ceil(8), limit);
         bytes = out;
         partial
     };
@@ -92,14 +92,14 @@ fn png_predict(data: &[u8], row_bytes: usize, bpp: usize, limit: usize) -> (Vec<
             let add = match tag {
                 1 => left,
                 2 => up,
-                3 => u8::try_from(u16::midpoint(u16::from(left), u16::from(up))).unwrap_or(u8::MAX),
+                3 => u8::midpoint(left, up),
                 4 => paeth(left, up, up_left),
                 _ => 0,
             };
             row[i] = row[i].wrapping_add(add);
         }
         out.extend_from_slice(&row);
-        row.resize(row_bytes, 0);
+        // Only the last chunk can be short, and nothing reads `prev` after it.
         prev = row;
         if out.len() >= limit {
             out.truncate(limit);
@@ -149,18 +149,19 @@ fn tiff_predict(data: &mut [u8], p: &Predictor, row_bytes: usize) -> bool {
             }
             bits => {
                 let samples = (row.len() * 8 / bits).min(p.columns * p.colors);
-                let mask = (1u16 << bits) - 1;
-                let read = |row: &[u8], s: usize| -> u16 {
+                // 1, 2 or 4 bits: a sample and the sum of two fit in a byte.
+                let mask: u8 = (1 << bits) - 1;
+                let read = |row: &[u8], s: usize| -> u8 {
                     let bit = s * bits;
                     let shift = 8 - bits - (bit % 8);
-                    u16::from(row[bit / 8] >> shift) & mask
+                    (row[bit / 8] >> shift) & mask
                 };
                 for s in p.colors..samples {
                     let sum = (read(row, s) + read(row, s - p.colors)) & mask;
                     let bit = s * bits;
                     let shift = 8 - bits - (bit % 8);
-                    let cleared = row[bit / 8] & !(u8::try_from(mask).unwrap_or(0xFF) << shift);
-                    row[bit / 8] = cleared | (u8::try_from(sum).unwrap_or(0) << shift);
+                    let cleared = row[bit / 8] & !(mask << shift);
+                    row[bit / 8] = cleared | (sum << shift);
                 }
             }
         }
@@ -172,6 +173,7 @@ fn tiff_predict(data: &mut [u8], p: &Predictor, row_bytes: usize) -> bool {
 mod tests {
     use pretty_assertions::assert_eq;
 
+    use super::super::Decoded;
     use super::super::test_util::{dict, run, zlib};
     use super::*;
     use crate::Object;
@@ -192,9 +194,53 @@ mod tests {
     }
 
     #[test]
+    fn png_average_rounds_down_and_does_not_overflow() {
+        // Under [250 251], an Average row: byte 0 adds 250 / 2 = 125 to 75; byte 1 adds
+        // (200 + 251) / 2 = 225, rounded down, to 10. Neither sum fits in a byte before halving.
+        assert_eq!(
+            png_predict(&[0, 250, 251, 3, 75, 10], 2, 1, 100),
+            (vec![250, 251, 200, 235], false)
+        );
+        // Smoke: under [2 3], small values halve the same way: 1 + 1, then (2 + 3) / 2 = 2, + 1.
+        assert_eq!(
+            png_predict(&[0, 2, 3, 3, 1, 1], 2, 1, 100),
+            (vec![2, 3, 2, 3], false)
+        );
+    }
+
+    #[test]
     fn png_average_and_paeth() {
         assert_eq!(png_predict(&[3, 10, 10, 3, 2, 2], 2, 1, 100).0, [10, 15, 7, 13]);
         assert_eq!(png_predict(&[0, 5, 5, 4, 1, 1], 2, 1, 100).0, [5, 5, 6, 7]);
+        // Paeth row under [20 20]: byte 0 has no left or upper-left and takes up (246 + 20);
+        // byte 1 has left 10, up 20, upper-left 20 and takes left.
+        assert_eq!(
+            png_predict(&[0, 20, 20, 4, 246, 0], 2, 1, 100).0,
+            [20, 20, 10, 10]
+        );
+        // One-byte rows: the first byte has no upper-left, so Paeth(0, 1, 0) takes up.
+        assert_eq!(png_predict(&[0, 1, 4, 0], 1, 1, 100).0, [1, 1]);
+        // The limit stops after the row that reaches it, before the short third row.
+        assert_eq!(png_predict(&[0, 1, 0, 2, 0], 1, 1, 2), (vec![1, 2], false));
+        // Smoke: without the limit the empty third row is read and reported short.
+        assert_eq!(png_predict(&[0, 1, 0, 2, 0], 1, 1, 100), (vec![1, 2], true));
+    }
+
+    #[test]
+    fn paeth_picks_the_nearest_of_left_up_and_upper_left() {
+        // (left, up, upper-left): ties between left and the others go to left, between up and
+        // upper-left go to up (ISO 32000-2 §7.4.4.4 uses the PNG rule).
+        let picks = [
+            paeth(10, 20, 20),
+            paeth(0, 1, 0),
+            paeth(5, 10, 8),
+            paeth(8, 11, 10),
+            paeth(11, 8, 10),
+        ];
+
+        assert_eq!(picks, [10, 1, 8, 8, 8]);
+        // Smoke: when all three are equal the result is that value.
+        assert_eq!(paeth(7, 7, 7), 7);
     }
 
     #[test]
@@ -221,19 +267,122 @@ mod tests {
     }
 
     #[test]
-    fn bad_predictor_parameters_are_flagged() {
-        let parms = dict(vec![("Predictor", Object::Int(12)), ("Columns", Object::Int(0))]);
+    fn tiff_predictor_sub_byte_and_short_rows() {
+        // 2-bit samples, two colours, two columns: 01 10 | 01 01 becomes 01 10 | 10 11.
+        let two_colors = Predictor {
+            kind: 2,
+            colors: 2,
+            bits: 2,
+            columns: 2,
+        };
+        let mut one_row = vec![0x65];
+        assert!(!tiff_predict(&mut one_row, &two_colors, 1));
+        assert_eq!(one_row, [0x6B]);
+
+        // 2-bit samples, one colour, eight columns (two bytes a row), then a one-byte row:
+        // the running sums 1 2 3 0 repeat, and the short row is read only as far as it goes.
+        let eight_columns = Predictor {
+            kind: 2,
+            colors: 1,
+            bits: 2,
+            columns: 8,
+        };
+        let mut short_tail = vec![0x55; 3];
+        assert!(tiff_predict(&mut short_tail, &eight_columns, 2));
+        assert_eq!(short_tail, [0x6C; 3]);
+
+        // 16-bit samples, two columns (four bytes a row), then a three-byte row with only one
+        // whole sample: that row is left as it is.
+        let sixteen = Predictor {
+            kind: 2,
+            colors: 1,
+            bits: 16,
+            columns: 2,
+        };
+        let mut odd_tail = vec![0, 1, 0, 2, 0, 1, 0];
+        assert!(tiff_predict(&mut odd_tail, &sixteen, 4));
+        assert_eq!(odd_tail, [0, 1, 0, 3, 0, 1, 0]);
+
+        // Smoke: an 8-bit short row is summed as far as it goes and reported.
+        let eight = Predictor {
+            kind: 2,
+            colors: 1,
+            bits: 8,
+            columns: 3,
+        };
+        let mut eight_tail = vec![1, 1, 1, 5, 1];
+        assert!(tiff_predict(&mut eight_tail, &eight, 3));
+        assert_eq!(eight_tail, [1, 2, 3, 5, 6]);
+    }
+
+    /// One row of a predictor table: the `/DecodeParms` entries, the inflated data, the result.
+    type PredictorCase = (Vec<(&'static str, i64)>, Vec<u8>, Decoded);
+
+    #[test]
+    fn predictor_parameters_are_used_up_to_their_limits_and_flagged_past_them() {
+        let flate = |bytes: &[u8], issues: Vec<DecodeIssue>| Decoded {
+            bytes: bytes.to_vec(),
+            filters: vec![Name::new("FlateDecode")],
+            complete: issues.is_empty(),
+            applied: 1,
+            issues,
+        };
+        let bad = || vec![DecodeIssue::BadPredictorParams(Name::new("FlateDecode"))];
+        let short = || vec![DecodeIssue::TruncatedPredictorRow(Name::new("FlateDecode"))];
+        let cases: Vec<PredictorCase> = vec![
+            // /Columns 0 and /Colors 0 are refused; the data is returned without the predictor.
+            (
+                vec![("Predictor", 12), ("Columns", 0)],
+                b"abc".to_vec(),
+                flate(b"abc", bad()),
+            ),
+            (
+                vec![("Predictor", 12), ("Colors", 0)],
+                b"abc".to_vec(),
+                flate(b"abc", bad()),
+            ),
+            // One bit per component is valid: 1 1 becomes 1 0 (the second bit wraps to 0).
+            (
+                vec![("Predictor", 2), ("BitsPerComponent", 1), ("Columns", 8)],
+                vec![0xC0],
+                flate(&[0x80], vec![]),
+            ),
+            // /Columns defaults to 1: two one-byte rows, Up filter.
+            (vec![("Predictor", 12)], vec![2, 5, 2, 1], flate(&[5, 6], vec![])),
+            // A row of exactly 16 MiB is still allowed; this data ends inside it.
+            (
+                vec![("Predictor", 12), ("Columns", 1 << 24)],
+                vec![0, 1, 2],
+                flate(&[1, 2], short()),
+            ),
+            // Three 8-bit colours make three bytes per pixel for the Sub filter.
+            (
+                vec![("Predictor", 11), ("Colors", 3), ("Columns", 2)],
+                vec![1, 10, 20, 30, 1, 2, 3],
+                flate(&[10, 20, 30, 11, 22, 33], vec![]),
+            ),
+        ];
+        for (parms, data, expected) in cases {
+            let label = format!("{parms:?}");
+            let parms = dict(parms.into_iter().map(|(k, v)| (k, Object::Int(v))).collect());
+            let d = dict(vec![
+                ("Filter", Object::Name(Name::new("FlateDecode"))),
+                ("DecodeParms", Object::Dict(parms)),
+            ]);
+
+            assert_eq!(run(&zlib(&data), &d), expected, "{label}");
+        }
+        // Smoke: two colours at 2^24 columns make a 32 MiB row, which is refused.
+        let wide = dict(vec![
+            ("Predictor", Object::Int(12)),
+            ("Colors", Object::Int(2)),
+            ("Columns", Object::Int(1 << 24)),
+        ]);
         let d = dict(vec![
             ("Filter", Object::Name(Name::new("FlateDecode"))),
-            ("DecodeParms", Object::Dict(parms)),
+            ("DecodeParms", Object::Dict(wide)),
         ]);
-        let out = run(&zlib(b"abc"), &d);
-
-        assert_eq!(out.bytes, b"abc");
-        assert!(
-            out.issues
-                .contains(&DecodeIssue::BadPredictorParams(Name::new("FlateDecode")))
-        );
+        assert_eq!(run(&zlib(&[0, 1, 2]), &d), flate(&[0, 1, 2], bad()));
     }
 
     #[test]

@@ -12,6 +12,7 @@ use super::{
     Chain, EntryState, ParsedSection, Revision, StartXref, XrefEntry, XrefKind, XrefSection,
     parse_section_at, report,
 };
+use crate::numeric::u64_from_usize;
 use crate::object::{Object, Spanned, is_whitespace};
 use crate::parser::Parser;
 use crate::scan::ObjectScan;
@@ -126,7 +127,7 @@ fn walk(
                 .iter()
                 .copied()
                 .filter(|&s| s < start && !visited.contains(&s))
-                .min_by_key(|&s| u64::try_from(s).unwrap_or(u64::MAX).abs_diff(recorded));
+                .min_by_key(|&s| u64_from_usize(s).abs_diff(recorded));
             let mut local = Vec::new();
             let Some(p) = nearest.and_then(|s| parse_section_at(src, s, &mut local)) else {
                 report(
@@ -142,18 +143,18 @@ fn walk(
             report(
                 diags,
                 RawDiagnosticKind::PrevCycle {
-                    offset: u64::try_from(parsed.start()).unwrap_or(0),
+                    offset: u64_from_usize(parsed.start()),
                 },
                 span,
             );
             break;
         }
-        if u64::try_from(parsed.start()).ok() != Some(recorded) {
+        if u64_from_usize(parsed.start()) != recorded {
             report(
                 diags,
                 RawDiagnosticKind::XrefSectionOffsetWrong {
                     recorded,
-                    actual: u64::try_from(parsed.start()).unwrap_or(0),
+                    actual: u64_from_usize(parsed.start()),
                 },
                 span,
             );
@@ -181,7 +182,7 @@ fn synthetic_section(src: &[u8], scan: &ObjectScan, diags: &mut Vec<RawDiagnosti
                 num: h.num,
                 generation: u16::try_from(h.generation).unwrap_or(u16::MAX),
                 state: EntryState::InUse {
-                    offset: u64::try_from(h.offset).unwrap_or(0),
+                    offset: u64_from_usize(h.offset),
                 },
                 span: Some(Span::new(h.offset, h.end)),
             }
@@ -256,10 +257,10 @@ pub(crate) fn build(src: &[u8], scan: &ObjectScan, diags: &mut Vec<RawDiagnostic
     let mut stream_offsets = Vec::new();
     let end = Span::new(src.len(), src.len());
     let recorded = final_startxref(src);
-    let (ordered, followed) = match recorded {
+    let ordered = match recorded {
         None => {
             report(diags, RawDiagnosticKind::StartxrefMissing, end);
-            (rebuild(src, scan, &sections, diags, &mut stream_offsets), false)
+            rebuild(src, scan, &sections, diags, &mut stream_offsets)
         }
         Some(sx) => {
             let direct = usize::try_from(sx.offset).ok().and_then(|offset| {
@@ -272,12 +273,12 @@ pub(crate) fn build(src: &[u8], scan: &ObjectScan, diags: &mut Vec<RawDiagnostic
                 parse_section_at(src, last, &mut local).map(|p| (p, local))
             });
             if let Some((first, local)) = first {
-                if u64::try_from(first.start()).ok() != Some(sx.offset) {
+                if u64_from_usize(first.start()) != sx.offset {
                     report(
                         diags,
                         RawDiagnosticKind::StartxrefWrong {
                             recorded: sx.offset,
-                            actual: u64::try_from(first.start()).ok(),
+                            actual: Some(u64_from_usize(first.start())),
                         },
                         sx.span,
                     );
@@ -285,7 +286,7 @@ pub(crate) fn build(src: &[u8], scan: &ObjectScan, diags: &mut Vec<RawDiagnostic
                 diags.extend(local);
                 let mut newest_first = walk(src, &sections, first, diags, &mut stream_offsets);
                 newest_first.reverse();
-                (newest_first, true)
+                newest_first
             } else {
                 report(
                     diags,
@@ -295,11 +296,13 @@ pub(crate) fn build(src: &[u8], scan: &ObjectScan, diags: &mut Vec<RawDiagnostic
                     },
                     sx.span,
                 );
-                (rebuild(src, scan, &sections, diags, &mut stream_offsets), false)
+                rebuild(src, scan, &sections, diags, &mut stream_offsets)
             }
         }
     };
-    let revisions = finish(src, ordered, if followed { recorded } else { None }, diags);
+    // The recorded startxref closes the newest revision even when the chain was rebuilt, so it
+    // is checked once: here, or above when it points at no section.
+    let revisions = finish(src, ordered, recorded, diags);
     for revision in &revisions {
         if matches!(revision.xref.kind, XrefKind::Stream(_)) {
             stream_offsets.push(revision.xref.span.start);
@@ -319,10 +322,7 @@ fn finish(
     diags: &mut Vec<RawDiagnostic>,
 ) -> Vec<Revision> {
     let count = ordered.len();
-    let starts: HashSet<u64> = ordered
-        .iter()
-        .filter_map(|p| u64::try_from(p.start()).ok())
-        .collect();
+    let starts: HashSet<u64> = ordered.iter().map(|p| u64_from_usize(p.start())).collect();
     let mut revisions = Vec::with_capacity(count);
     for (index, parsed) in ordered.into_iter().enumerate() {
         let is_newest = index + 1 == count;
@@ -331,7 +331,7 @@ fn finish(
             _ => startxref_after(src, parsed.section.span.end),
         };
         if let Some(sx) = startxref {
-            let start = u64::try_from(parsed.start()).unwrap_or(0);
+            let start = u64_from_usize(parsed.start());
             // A `startxref` shared with the newest revision is checked there. One that names another
             // section of the file is how linearized files close their main xref section.
             let shared = final_startxref.is_some_and(|f| f.span == sx.span);

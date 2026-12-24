@@ -268,4 +268,35 @@ mod tests {
             }]
         );
     }
+
+    #[test]
+    fn eight_byte_fields_and_a_single_one_byte_field_are_read() {
+        let in_use_at_15 = vec![XrefEntry {
+            num: 0,
+            generation: 0,
+            state: EntryState::InUse { offset: 15 },
+            span: None,
+        }];
+        // /W [1 8 1]: type 1, an 8-byte offset of 15, generation 0.
+        let wide = xref_stream_w("[1 8 1]", "/Index [0 1]", &[1, 0, 0, 0, 0, 0, 0, 0, 15, 0]);
+        // /W [0 1 0]: the type defaults to 1 and the row is the one-byte offset.
+        let narrow = xref_stream_w("[0 1 0]", "/Index [0 1]", &[15]);
+        for src in [wide, narrow] {
+            let mut diags = Vec::new();
+            let parsed = parse_section_at(&src, 0, &mut diags).unwrap();
+
+            assert_eq!((parsed.section.entries, diags), (in_use_at_15.clone(), vec![]));
+        }
+        // Smoke: a 9-byte field is refused.
+        let too_wide = xref_stream_w("[1 9 1]", "/Index [0 1]", &[1; 11]);
+        let mut diags = Vec::new();
+        let parsed = parse_section_at(&too_wide, 0, &mut diags).unwrap();
+        assert_eq!(parsed.section.entries, vec![]);
+        assert_eq!(
+            diags.iter().map(|d| d.kind.clone()).collect::<Vec<_>>(),
+            vec![RawDiagnosticKind::XrefStreamMalformed {
+                detail: "/W is missing or is not three integers from 0 to 8"
+            }]
+        );
+    }
 }

@@ -56,7 +56,19 @@ pub(super) fn run_length(input: &[u8], limit: usize) -> Step {
 mod tests {
     use pretty_assertions::assert_eq;
 
-    use super::super::test_util::{run, with_filter};
+    use super::super::test_util::{identity, run, with_filter};
+    use super::super::{DecodeIssue, Decoded, decode_with};
+    use crate::Name;
+
+    fn rl_decoded(bytes: &[u8], complete: bool, issues: Vec<DecodeIssue>) -> Decoded {
+        Decoded {
+            bytes: bytes.to_vec(),
+            filters: vec![Name::new("RunLengthDecode")],
+            complete,
+            applied: 1,
+            issues,
+        }
+    }
 
     #[test]
     fn run_length() {
@@ -80,5 +92,43 @@ mod tests {
 
         assert_eq!(out.bytes, [b"a".as_slice(), b"bb", &[b'c'; 128]].concat());
         assert!(out.complete);
+    }
+
+    #[test]
+    fn a_literal_run_ending_on_the_last_byte_is_complete() {
+        // Length byte 2 announces three literal bytes, and exactly three follow; no EOD marker.
+        let out = run(&[2, b'a', b'b', b'c'], &with_filter("RunLengthDecode"));
+
+        assert_eq!(out, rl_decoded(b"abc", true, vec![]));
+        // Smoke: one literal byte fewer is a truncated run.
+        assert_eq!(
+            run(&[2, b'a', b'b'], &with_filter("RunLengthDecode")),
+            rl_decoded(
+                b"ab",
+                false,
+                vec![DecodeIssue::Truncated(Name::new("RunLengthDecode"))]
+            )
+        );
+    }
+
+    #[test]
+    fn run_length_output_stops_at_exactly_the_limit() {
+        // Three literal bytes, then EOD; the limit is 3.
+        let d = with_filter("RunLengthDecode");
+        let out = decode_with(&[2, b'a', b'b', b'c', 128], &d, &identity, 3).unwrap();
+
+        assert_eq!(
+            out,
+            rl_decoded(
+                b"abc",
+                false,
+                vec![DecodeIssue::OutputLimit(Name::new("RunLengthDecode"))]
+            )
+        );
+        // Smoke: a limit of 4 reaches the EOD marker.
+        assert_eq!(
+            decode_with(&[2, b'a', b'b', b'c', 128], &d, &identity, 4).unwrap(),
+            rl_decoded(b"abc", true, vec![])
+        );
     }
 }

@@ -11,9 +11,11 @@ mod test_util;
 
 pub(crate) use indirect::{LengthLookup, LengthSource, NoLengths, parse_indirect, read_obj_header};
 
+use std::ops::ControlFlow;
+
 use crate::lexer::{Lexer, Token, TokenKind};
 use crate::object::{Dict, Object, Spanned, is_whitespace};
-use crate::{ContainerKind, ObjRef, RawDiagnostic, RawDiagnosticKind, Span};
+use crate::{ContainerKind, Name, ObjRef, RawDiagnostic, RawDiagnosticKind, Span};
 
 /// How deeply arrays and dictionaries may nest before parsing gives up.
 pub const MAX_NESTING: usize = 96;
@@ -28,6 +30,22 @@ pub(crate) enum Stop {
     /// A keyword that is not an object (`endobj`, `stream`, `obj`, `R`, ...).
     Keyword,
     TooDeep,
+}
+
+/// A place to go back to while reading: the position and how many diagnostics were reported.
+#[derive(Debug, Clone, Copy)]
+struct Mark {
+    pos: usize,
+    diags: usize,
+}
+
+/// What [`Parser::stray_keyword`] found.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum StrayKeyword {
+    /// A keyword that belongs to the structure around the object. It is left unread.
+    Structural(Token),
+    /// Any other keyword, at this span. It was reported as unexpected and consumed.
+    Skipped(Span),
 }
 
 pub(crate) struct Parser<'a> {
@@ -56,6 +74,29 @@ impl<'a> Parser<'a> {
         self.lex.set_pos(to);
     }
 
+    /// Where reading is, to go back to with [`Self::unread`].
+    fn mark(&self) -> Mark {
+        Mark {
+            pos: self.lex.pos(),
+            diags: self.lex.diagnostics().len(),
+        }
+    }
+
+    /// Goes back to `mark`, dropping what was reported since: the read that consumes those
+    /// tokens again reports them.
+    fn unread(&mut self, mark: Mark) {
+        self.rewind(mark.pos);
+        self.lex.truncate_diagnostics(mark.diags);
+    }
+
+    /// The next significant token, left unread.
+    pub(crate) fn peek(&mut self) -> Token {
+        let mark = self.mark();
+        let t = self.lex.next_significant();
+        self.unread(mark);
+        t
+    }
+
     /// Parses one direct object. Streams are never produced here.
     pub(crate) fn value(&mut self, depth: usize) -> Result<Spanned<Object>, Stop> {
         if self.too_deep {
@@ -79,13 +120,7 @@ impl<'a> Parser<'a> {
                 Err(Stop::Closer)
             }
             TokenKind::Keyword => {
-                let object = match self.lex.text(span) {
-                    b"true" => Some(Object::Bool(true)),
-                    b"false" => Some(Object::Bool(false)),
-                    b"null" => Some(Object::Null),
-                    _ => None,
-                };
-                if let Some(object) = object {
+                if let Some(object) = keyword_object(self.lex.text(span)) {
                     Ok(Spanned::new(object, span))
                 } else {
                     self.rewind(before);
@@ -144,18 +179,35 @@ impl<'a> Parser<'a> {
                     return Ok(self.unterminated_array(items, open));
                 }
                 Err(Stop::Keyword) => {
-                    let before = self.lex.pos();
-                    let t = self.lex.next_significant();
-                    if is_structural_keyword(self.lex.text(t.span)) {
-                        self.rewind(before);
+                    if let StrayKeyword::Structural(_) = self.stray_keyword() {
                         return Ok(self.unterminated_array(items, open));
                     }
-                    let text = keyword_text(self.lex.text(t.span));
-                    self.report(RawDiagnosticKind::UnexpectedKeyword { text }, t.span);
                 }
                 Err(Stop::Eof | Stop::TooDeep) => return Ok(self.unterminated_array(items, open)),
             }
         }
+    }
+
+    /// Reads the keyword that stopped [`Parser::value`] with [`Stop::Keyword`].
+    ///
+    /// A structural keyword (`endobj`, `stream`, ...) belongs to what follows the object, so it is
+    /// left unread. Any other keyword is reported as unexpected and consumed, so that reading goes
+    /// on after it.
+    pub(crate) fn stray_keyword(&mut self) -> StrayKeyword {
+        let before = self.lex.pos();
+        let token = self.lex.next_significant();
+        if is_structural_keyword(self.lex.text(token.span)) {
+            self.rewind(before);
+            return StrayKeyword::Structural(token);
+        }
+        self.unexpected_keyword(token.span);
+        StrayKeyword::Skipped(token.span)
+    }
+
+    /// Reports the keyword at `span` as unexpected.
+    pub(crate) fn unexpected_keyword(&mut self, span: Span) {
+        let text = keyword_text(self.lex.text(span));
+        self.report(RawDiagnosticKind::UnexpectedKeyword { text }, span);
     }
 
     fn unterminated_array(&mut self, items: Vec<Spanned<Object>>, open: Span) -> Spanned<Object> {
@@ -183,87 +235,95 @@ impl<'a> Parser<'a> {
             if self.too_deep {
                 return Ok(self.unterminated_dict(dict, open));
             }
-            let before = self.lex.pos();
+            let mark = self.mark();
             let token = self.lex.next_significant();
-            match token.kind {
-                TokenKind::DictClose => {
-                    return Ok((dict, Span::new(open.start, token.span.end)));
-                }
-                TokenKind::Eof => return Ok(self.unterminated_dict(dict, open)),
-                TokenKind::Name(key) => {
-                    let key = Spanned::new(key, token.span);
-                    match self.value(depth + 1) {
-                        Ok(value) => {
-                            if dict.entries.iter().any(|(k, _)| k.value == key.value) {
-                                self.report(
-                                    RawDiagnosticKind::DuplicateDictKey {
-                                        key: key.value.clone(),
-                                    },
-                                    key.span,
-                                );
-                            }
-                            dict.entries.push((key, value));
-                        }
-                        Err(Stop::Closer) => {
-                            self.report(
-                                RawDiagnosticKind::DictValueMissing {
-                                    key: key.value.clone(),
-                                },
-                                key.span,
-                            );
-                            let at = self.lex.pos();
-                            let next = self.lex.next_significant();
-                            if next.kind == TokenKind::DictClose {
-                                return Ok((dict, Span::new(open.start, next.span.end)));
-                            }
-                            self.rewind(at);
-                            return Ok(self.unterminated_dict(dict, open));
-                        }
-                        Err(Stop::Keyword) => {
-                            let at = self.lex.pos();
-                            let t = self.lex.next_significant();
-                            if is_structural_keyword(self.lex.text(t.span)) {
-                                self.report(
-                                    RawDiagnosticKind::DictValueMissing {
-                                        key: key.value.clone(),
-                                    },
-                                    key.span,
-                                );
-                                self.rewind(at);
-                                return Ok(self.unterminated_dict(dict, open));
-                            }
-                            let text = keyword_text(self.lex.text(t.span));
-                            self.report(RawDiagnosticKind::UnexpectedKeyword { text }, t.span);
-                        }
-                        Err(Stop::Eof | Stop::TooDeep) => {
-                            return Ok(self.unterminated_dict(dict, open));
-                        }
-                    }
-                }
-                TokenKind::Keyword => {
-                    if is_structural_keyword(self.lex.text(token.span)) {
-                        self.rewind(before);
-                        return Ok(self.unterminated_dict(dict, open));
-                    }
-                    self.report(RawDiagnosticKind::DictKeyNotName, token.span);
-                }
-                TokenKind::ArrayClose => {
-                    self.report(RawDiagnosticKind::DictKeyNotName, token.span);
-                }
-                TokenKind::Comment => {}
-                TokenKind::Int(_)
-                | TokenKind::Real(_)
-                | TokenKind::String(_)
-                | TokenKind::ArrayOpen
-                | TokenKind::DictOpen => {
-                    self.report(RawDiagnosticKind::DictKeyNotName, token.span);
-                    self.rewind(before);
-                    // Skip the whole stray object so its contents are not read as keys.
-                    if self.value(depth + 1).is_err() {
-                        let _ = self.lex.next_significant();
-                    }
-                }
+            let flow = match token.kind {
+                TokenKind::DictClose => ControlFlow::Break(Some(token.span.end)),
+                TokenKind::Eof => ControlFlow::Break(None),
+                TokenKind::Name(key) => self.entry(Spanned::new(key, token.span), depth, &mut dict),
+                _ => self.not_a_key(&token, mark, depth),
+            };
+            if let ControlFlow::Break(closed) = flow {
+                return Ok(match closed {
+                    Some(end) => (dict, Span::new(open.start, end)),
+                    None => self.unterminated_dict(dict, open),
+                });
             }
+        }
+    }
+
+    /// Reads the value of `key` and adds the entry to `dict`.
+    ///
+    /// Breaks when the dictionary ends: with the end of its `>>`, or with `None` when it is
+    /// unterminated.
+    fn entry(&mut self, key: Spanned<Name>, depth: usize, dict: &mut Dict) -> ControlFlow<Option<usize>> {
+        match self.value(depth + 1) {
+            Ok(value) => {
+                if dict.entries.iter().any(|(k, _)| k.value == key.value) {
+                    self.report(
+                        RawDiagnosticKind::DuplicateDictKey {
+                            key: key.value.clone(),
+                        },
+                        key.span,
+                    );
+                }
+                dict.entries.push((key, value));
+                ControlFlow::Continue(())
+            }
+            Err(Stop::Closer) => {
+                self.value_missing(key);
+                let at = self.lex.pos();
+                let next = self.lex.next_significant();
+                if next.kind == TokenKind::DictClose {
+                    return ControlFlow::Break(Some(next.span.end));
+                }
+                self.rewind(at);
+                ControlFlow::Break(None)
+            }
+            Err(Stop::Keyword) => match self.stray_keyword() {
+                StrayKeyword::Structural(_) => {
+                    self.value_missing(key);
+                    ControlFlow::Break(None)
+                }
+                StrayKeyword::Skipped(_) => ControlFlow::Continue(()),
+            },
+            Err(Stop::Eof | Stop::TooDeep) => ControlFlow::Break(None),
+        }
+    }
+
+    fn value_missing(&mut self, key: Spanned<Name>) {
+        self.report(RawDiagnosticKind::DictValueMissing { key: key.value }, key.span);
+    }
+
+    /// Handles `token`, read from `mark` where a key belongs but not a name. Breaks,
+    /// unterminated, at a structural keyword, which is left unread.
+    fn not_a_key(&mut self, token: &Token, mark: Mark, depth: usize) -> ControlFlow<Option<usize>> {
+        match token.kind {
+            TokenKind::Keyword if is_structural_keyword(self.lex.text(token.span)) => {
+                self.unread(mark);
+                return ControlFlow::Break(None);
+            }
+            TokenKind::Keyword | TokenKind::ArrayClose => {
+                self.report(RawDiagnosticKind::DictKeyNotName, token.span);
+            }
+            TokenKind::Int(_)
+            | TokenKind::Real(_)
+            | TokenKind::String(_)
+            | TokenKind::ArrayOpen
+            | TokenKind::DictOpen => self.skip_stray_object(token.span, mark, depth),
+            // A comment is skipped; the dictionary loop handles the others before asking.
+            TokenKind::Comment | TokenKind::Name(_) | TokenKind::DictClose | TokenKind::Eof => {}
+        }
+        ControlFlow::Continue(())
+    }
+
+    /// Reports the object at `span`, read from `mark`, as a key that is not a name, and skips
+    /// the whole object so its contents are not read as keys.
+    fn skip_stray_object(&mut self, span: Span, mark: Mark, depth: usize) {
+        self.unread(mark);
+        self.report(RawDiagnosticKind::DictKeyNotName, span);
+        if self.value(depth + 1).is_err() {
+            let _ = self.lex.next_significant();
         }
     }
 
@@ -283,6 +343,16 @@ impl<'a> Parser<'a> {
             );
         }
         (dict, span)
+    }
+}
+
+/// The object a keyword stands for: `true`, `false` or `null`.
+fn keyword_object(text: &[u8]) -> Option<Object> {
+    match text {
+        b"true" => Some(Object::Bool(true)),
+        b"false" => Some(Object::Bool(false)),
+        b"null" => Some(Object::Null),
+        _ => None,
     }
 }
 
@@ -341,6 +411,7 @@ mod tests {
     #[test]
     fn scalars_keep_their_spans() {
         assert_eq!(obj(b"  true").0, sp(Object::Bool(true), 2, 6));
+        assert_eq!(obj(b"false").0, sp(Object::Bool(false), 0, 5));
         assert_eq!(obj(b"null").0, sp(Object::Null, 0, 4));
         assert_eq!(obj(b"-3.5").0, sp(Object::Real(-3.5), 0, 4));
         assert_eq!(obj(b"/A#42").0, sp(Object::Name(name("AB")), 0, 5));
@@ -438,11 +509,53 @@ mod tests {
     }
 
     #[test]
+    fn a_malformed_key_is_reported_once() {
+        // `<12>` stands where a key belongs, then `/A 1`: the hex string is read as a key, found
+        // not to be a name, and skipped. Its odd digit count is reported once.
+        let (value, diags) = obj(b"<< <123> /A 1 >>");
+
+        assert_eq!(
+            diags.iter().map(|d| (d.kind.clone(), d.span)).collect::<Vec<_>>(),
+            vec![
+                (RawDiagnosticKind::DictKeyNotName, Span::new(3, 8)),
+                (RawDiagnosticKind::HexStringOddDigits, Span::new(3, 8)),
+            ]
+        );
+        // Smoke: the entry after the stray key is read.
+        assert_eq!(
+            value,
+            sp(
+                Object::Dict(Dict {
+                    entries: vec![(
+                        Spanned::new(name("A"), Span::new(9, 11)),
+                        sp(Object::Int(1), 12, 13)
+                    )]
+                }),
+                0,
+                16
+            )
+        );
+    }
+
+    #[test]
     fn dict_defects_do_not_stop_parsing() {
+        // A stray integer where a key belongs, then a key whose value is the next key.
         let (value, diags) = obj(b"<< /A 1 7 /B /C >> ");
 
-        let dict = as_dict(&value);
-        assert_eq!(dict.len(), 2);
+        let key = |k: &str, start| Spanned::new(name(k), Span::new(start, start + 2));
+        assert_eq!(
+            value,
+            sp(
+                Object::Dict(Dict {
+                    entries: vec![
+                        (key("A", 3), sp(Object::Int(1), 6, 7)),
+                        (key("B", 10), sp(Object::Name(name("C")), 13, 15)),
+                    ]
+                }),
+                0,
+                18
+            )
+        );
         assert_eq!(
             diags,
             vec![RawDiagnostic {
@@ -450,24 +563,73 @@ mod tests {
                 span: Span::new(8, 9)
             }]
         );
-
-        let (_, diags) = obj(b"<< /A >>");
+        // Smoke: a key right before `>>` has no value, and the dictionary still closes there.
         assert_eq!(
-            diags[0],
-            RawDiagnostic {
-                kind: RawDiagnosticKind::DictValueMissing { key: name("A") },
-                span: Span::new(3, 5)
-            }
+            obj(b"<< /A >>"),
+            (
+                sp(Object::Dict(Dict::default()), 0, 8),
+                vec![RawDiagnostic {
+                    kind: RawDiagnosticKind::DictValueMissing { key: name("A") },
+                    span: Span::new(3, 5)
+                }]
+            )
         );
     }
 
     #[test]
     fn nesting_is_bounded() {
+        // 384 `[` and nothing else: the 97th is too deep, and the unclosed arrays above it are not
+        // reported again.
         let src = vec![b'['; MAX_NESTING * 4];
         let (value, diags) = parse_object(&src, 0);
 
-        drop(value);
-        assert!(diags.iter().any(|d| d.kind == RawDiagnosticKind::NestingTooDeep));
+        assert_eq!(
+            diags,
+            vec![RawDiagnostic {
+                kind: RawDiagnosticKind::NestingTooDeep,
+                span: Span::new(96, 97)
+            }]
+        );
+        // Smoke: what was read is still returned, up to the last array that was opened.
+        assert_eq!(value.map(|v| v.span), Some(Span::new(0, 96)));
+    }
+
+    #[test]
+    fn nesting_limit_is_exact() {
+        let repeat = |s: &str, n: usize| s.repeat(n);
+        let too_deep = |at: usize, len: usize| RawDiagnostic {
+            kind: RawDiagnosticKind::NestingTooDeep,
+            span: Span::new(at, at + len),
+        };
+        // Each input with its whole diagnostic list: 96 arrays (the limit), 97 arrays, a 97th
+        // dictionary as a value, and an array where a key of the 96th dictionary belongs.
+        let cases = [
+            (format!("{}{}", repeat("[", 96), repeat("]", 96)), vec![]),
+            (
+                format!("{}{}", repeat("[", 97), repeat("]", 97)),
+                vec![too_deep(96, 1)],
+            ),
+            (
+                format!("{}<<>>{}", repeat("<</A", 96), repeat(">>", 96)),
+                vec![too_deep(384, 2)],
+            ),
+            (
+                format!("{}<<[]>>{}", repeat("[", 95), repeat("]", 95)),
+                vec![
+                    RawDiagnostic {
+                        kind: RawDiagnosticKind::DictKeyNotName,
+                        span: Span::new(97, 98),
+                    },
+                    too_deep(97, 1),
+                ],
+            ),
+        ];
+        for (src, expected) in cases {
+            assert_eq!(parse_object(src.as_bytes(), 0).1, expected, "{src}");
+        }
+        // Smoke: 96 nested dictionaries (the limit) parse cleanly.
+        let dicts = format!("{}<<>>{}", repeat("<</A", 95), repeat(">>", 95));
+        assert_eq!(parse_object(dicts.as_bytes(), 0).1, vec![]);
     }
 
     proptest! {

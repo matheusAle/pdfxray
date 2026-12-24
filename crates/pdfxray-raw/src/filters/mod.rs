@@ -16,8 +16,6 @@ mod run_length;
 #[cfg(test)]
 mod test_util;
 
-use std::fmt;
-
 use crate::{Dict, Name, Object};
 
 /// Upper bound for the output of a single filter stage (256 MiB), against decompression bombs.
@@ -35,7 +33,8 @@ pub enum DecodeIssue {
     Truncated(Name),
     /// The data is not valid for the filter; the bytes decoded before the error are returned.
     Corrupt(Name),
-    /// The output reached [`MAX_DECODED_LEN`] and was cut.
+    /// The output reached [`MAX_DECODED_LEN`] bytes and decoding stopped there: anything the data
+    /// holds beyond that is not returned.
     OutputLimit(Name),
     /// `/DecodeParms` has values the predictor cannot use; the data is returned without it.
     BadPredictorParams(Name),
@@ -43,20 +42,6 @@ pub enum DecodeIssue {
     TruncatedPredictorRow(Name),
     /// The document is encrypted and pdfxray does not decrypt; the raw bytes are returned.
     Encrypted,
-}
-
-impl fmt::Display for DecodeIssue {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnsupportedFilter(n) => write!(f, "filter {n} is not decoded"),
-            Self::Truncated(n) => write!(f, "{n} data ends before its end marker"),
-            Self::Corrupt(n) => write!(f, "{n} data is corrupt"),
-            Self::OutputLimit(n) => write!(f, "{n} output exceeds {MAX_DECODED_LEN} bytes and was cut"),
-            Self::BadPredictorParams(n) => write!(f, "{n} predictor parameters are invalid"),
-            Self::TruncatedPredictorRow(n) => write!(f, "{n} predictor data ends inside a row"),
-            Self::Encrypted => f.write_str("the document is encrypted; bytes are returned as stored"),
-        }
-    }
 }
 
 /// The result of running a stream's filter chain.
@@ -320,18 +305,15 @@ mod tests {
     }
 
     #[test]
-    fn issues_describe_themselves() {
-        assert_eq!(
-            DecodeIssue::UnsupportedFilter(Name::new("DCTDecode")).to_string(),
-            "filter /DCTDecode is not decoded"
-        );
-        assert_eq!(
-            DecodeIssue::Truncated(Name::new("FlateDecode")).to_string(),
-            "/FlateDecode data ends before its end marker"
-        );
+    fn decode_errors_describe_themselves() {
         assert_eq!(
             DecodeError::InvalidFilterEntry.to_string(),
             "/Filter is neither a name nor an array of names"
+        );
+        // Smoke: the other error names the span it rejects.
+        assert_eq!(
+            DecodeError::DataOutOfBounds { start: 3, end: 9 }.to_string(),
+            "stream data span 3..9 is outside the file"
         );
     }
 }

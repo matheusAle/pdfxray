@@ -58,7 +58,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::super::test_util::{identity, run, with_filter, zlib};
-    use super::super::{DecodeIssue, decode_with};
+    use super::super::{DecodeIssue, Decoded, decode_with};
     use crate::Name;
 
     #[test]
@@ -101,6 +101,37 @@ mod tests {
         assert_eq!(
             out.issues,
             vec![DecodeIssue::OutputLimit(Name::new("FlateDecode"))]
+        );
+    }
+
+    #[test]
+    fn flate_output_stops_at_exactly_the_limit() {
+        // 2048 zero bytes compress to a few bytes, so the output buffer starts at its minimum of
+        // 1024 bytes: exactly the limit.
+        let packed = zlib(&[0; 2048]);
+        let d = with_filter("FlateDecode");
+        let out = decode_with(&packed, &d, &identity, 1024).unwrap();
+
+        assert_eq!(
+            out,
+            Decoded {
+                bytes: vec![0; 1024],
+                filters: vec![Name::new("FlateDecode")],
+                complete: false,
+                applied: 1,
+                issues: vec![DecodeIssue::OutputLimit(Name::new("FlateDecode"))],
+            }
+        );
+        // Smoke: a limit equal to the decoded size lets the stream end cleanly.
+        assert_eq!(
+            decode_with(&packed, &d, &identity, 2048).unwrap(),
+            Decoded {
+                bytes: vec![0; 2048],
+                filters: vec![Name::new("FlateDecode")],
+                complete: true,
+                applied: 1,
+                issues: vec![],
+            }
         );
     }
 }

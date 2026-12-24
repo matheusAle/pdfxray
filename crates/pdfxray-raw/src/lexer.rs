@@ -245,45 +245,13 @@ impl<'a> Lexer<'a> {
                     out.push(b);
                 }
                 b'\\' => {
-                    let Some(c) = self.peek() else {
+                    if self.escape(&mut out).is_none() {
                         self.report(RawDiagnosticKind::UnterminatedString, Span::new(start, self.pos));
                         break;
-                    };
-                    self.pos += 1;
-                    match c {
-                        b'n' => out.push(b'\n'),
-                        b'r' => out.push(b'\r'),
-                        b't' => out.push(b'\t'),
-                        b'b' => out.push(0x08),
-                        b'f' => out.push(0x0C),
-                        b'\r' => {
-                            if self.peek() == Some(b'\n') {
-                                self.pos += 1;
-                            }
-                        }
-                        b'\n' => {}
-                        b'0'..=b'7' => {
-                            let mut value = u32::from(c - b'0');
-                            for _ in 0..2 {
-                                match self.peek() {
-                                    Some(d @ b'0'..=b'7') => {
-                                        value = value * 8 + u32::from(d - b'0');
-                                        self.pos += 1;
-                                    }
-                                    _ => break,
-                                }
-                            }
-                            // High-order overflow is ignored (ISO 32000-2 §7.3.4.2).
-                            out.push(u8::try_from(value & 0xFF).unwrap_or_default());
-                        }
-                        // `\(`, `\)`, `\\` and any unknown escape: the backslash is ignored.
-                        other => out.push(other),
                     }
                 }
                 b'\r' => {
-                    if self.peek() == Some(b'\n') {
-                        self.pos += 1;
-                    }
+                    self.skip_lf();
                     out.push(b'\n');
                 }
                 _ => out.push(b),
@@ -293,6 +261,50 @@ impl<'a> Lexer<'a> {
             bytes: out,
             hex: false,
         })
+    }
+
+    /// Reads the escape after a `\` in a literal string and appends what it stands for to `out`.
+    /// Returns `None` when the data ends right after the backslash.
+    fn escape(&mut self, out: &mut Vec<u8>) -> Option<()> {
+        let c = self.peek()?;
+        self.pos += 1;
+        if let Some(byte) = named_escape(c) {
+            out.push(byte);
+            return Some(());
+        }
+        match c {
+            // A backslash before an end-of-line continues the string on the next line.
+            b'\r' => self.skip_lf(),
+            b'\n' => {}
+            b'0'..=b'7' => out.push(self.octal_escape(c)),
+            // `\(`, `\)`, `\\` and any unknown escape: the backslash is ignored.
+            other => out.push(other),
+        }
+        Some(())
+    }
+
+    /// The byte of an octal escape whose first digit, `first`, is already read: up to two more
+    /// digits are read.
+    fn octal_escape(&mut self, first: u8) -> u8 {
+        // High-order overflow is ignored (ISO 32000-2 §7.3.4.2): the value wraps in a byte.
+        let mut value = first - b'0';
+        for _ in 0..2 {
+            match self.peek() {
+                Some(d @ b'0'..=b'7') => {
+                    value = value.wrapping_mul(8).wrapping_add(d - b'0');
+                    self.pos += 1;
+                }
+                _ => break,
+            }
+        }
+        value
+    }
+
+    /// Skips the LF of a CRLF whose CR is already read.
+    fn skip_lf(&mut self) {
+        if self.peek() == Some(b'\n') {
+            self.pos += 1;
+        }
     }
 
     fn hex_string(&mut self) -> TokenKind {
@@ -335,6 +347,18 @@ impl<'a> Lexer<'a> {
     }
 }
 
+/// The byte a one-letter escape (`\n`, `\r`, `\t`, `\b`, `\f`) stands for.
+const fn named_escape(c: u8) -> Option<u8> {
+    match c {
+        b'n' => Some(b'\n'),
+        b'r' => Some(b'\r'),
+        b't' => Some(b'\t'),
+        b'b' => Some(0x08),
+        b'f' => Some(0x0C),
+        _ => None,
+    }
+}
+
 /// Value of an ASCII hexadecimal digit.
 pub(crate) const fn hex_value(b: u8) -> Option<u8> {
     match b {
@@ -360,7 +384,8 @@ fn number(text: &[u8]) -> Option<Number> {
     };
     let dots = memchr::memchr_iter(b'.', body).count();
     let digits = body.iter().filter(|b| b.is_ascii_digit()).count();
-    if dots > 1 || digits == 0 || digits + dots != body.len() {
+    // Only digits and dots; `str::parse` then rejects "", "+", "." and more than one dot.
+    if digits + dots != body.len() {
         return None;
     }
     let s = std::str::from_utf8(text).ok()?;
@@ -436,17 +461,29 @@ mod tests {
 
     #[test]
     fn malformed_numbers_are_keywords() {
-        let (tokens, _) = lex_all(b"1.2.3 - . +x 1-2 --5");
+        // Two dots, lone signs and dots, a sign without digits, inner signs, a double sign, and an
+        // exponent (PDF numbers have none, ISO 32000-2 §7.3.3).
+        let (tokens, diags) = lex_all(b"1.2.3 - . +x 1-2 --5 1e5");
 
-        let kinds: Vec<_> = tokens.iter().map(|t| &t.kind).collect();
         assert_eq!(
-            kinds,
-            vec![&TokenKind::Keyword; 6]
-                .into_iter()
-                .chain([&TokenKind::Eof])
-                .collect::<Vec<_>>()
+            tokens,
+            vec![
+                tok(TokenKind::Keyword, 0, 5),
+                tok(TokenKind::Keyword, 6, 7),
+                tok(TokenKind::Keyword, 8, 9),
+                tok(TokenKind::Keyword, 10, 12),
+                tok(TokenKind::Keyword, 13, 16),
+                tok(TokenKind::Keyword, 17, 20),
+                tok(TokenKind::Keyword, 21, 24),
+                tok(TokenKind::Eof, 24, 24),
+            ]
         );
-        assert_eq!(tokens[0].span, Span::new(0, 5));
+        assert_eq!(diags, vec![]);
+        // Smoke: the same digits without the exponent are an integer.
+        assert_eq!(
+            lex_all(b"15").0,
+            vec![tok(TokenKind::Int(15), 0, 2), tok(TokenKind::Eof, 2, 2)]
+        );
     }
 
     #[test]
@@ -464,14 +501,39 @@ mod tests {
     }
 
     #[test]
-    fn literal_string_escapes() {
-        let (tokens, diags) = lex_all(b"(a\\n\\r\\t\\b\\f\\(\\)\\\\ \\101\\60\\0053\\q)");
+    fn octal_escapes_wrap_in_a_byte() {
+        // `\400` is 256 and `\777` is 511: the high-order bits are dropped. `\1234` is `\123`
+        // (`S`) then `4`, since an octal escape has at most three digits.
+        let (tokens, diags) = lex_all(b"(\\400\\777\\1234)");
 
         assert_eq!(
-            tokens[0],
-            tok(string(b"a\n\r\t\x08\x0c()\\ A0\x053q", false), 0, 34)
+            tokens,
+            vec![
+                tok(string(b"\x00\xffS4", false), 0, 15),
+                tok(TokenKind::Eof, 15, 15),
+            ]
         );
         assert_eq!(diags, vec![]);
+        // Smoke: `\377`, the largest value that fits, is kept as it is.
+        assert_eq!(lex_all(b"(\\377)").0[0], tok(string(b"\xff", false), 0, 6));
+    }
+
+    #[test]
+    fn literal_string_escapes() {
+        // Every named escape, escaped delimiters, three-, two- and one-digit octal escapes, and an
+        // unknown escape `\q`.
+        let (tokens, diags) = lex_all(b"(a\\n\\r\\t\\b\\f\\(\\)\\\\ \\101\\60\\0053\\q\\7)");
+
+        assert_eq!(
+            tokens,
+            vec![
+                tok(string(b"a\n\r\t\x08\x0c()\\ A0\x053q\x07", false), 0, 36),
+                tok(TokenKind::Eof, 36, 36),
+            ]
+        );
+        assert_eq!(diags, vec![]);
+        // Smoke: 8 is not an octal digit, so `\8` is an unknown escape and gives `8`.
+        assert_eq!(lex_all(b"(\\8)").0[0], tok(string(b"8", false), 0, 4));
     }
 
     #[test]
@@ -482,13 +544,6 @@ mod tests {
         assert_eq!(tokens[1], tok(string(b"xy", false), 10, 16));
         assert_eq!(tokens[2], tok(string(b"pq", false), 16, 23));
         assert_eq!(tokens[3], tok(string(b"r\ns\nt", false), 23, 31));
-    }
-
-    #[test]
-    fn octal_overflow_keeps_low_byte() {
-        let (tokens, _) = lex_all(b"(\\777)");
-
-        assert_eq!(tokens[0].kind, string(&[0xFF], false));
     }
 
     #[test]

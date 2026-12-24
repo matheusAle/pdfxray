@@ -100,6 +100,7 @@ fn read_subsection(
     let mut found = 0u32;
     for i in 0..declared {
         let before = parser.lex.pos();
+        let diag_len = parser.lex.diagnostics().len();
         let a = parser.lex.next_significant();
         let b = parser.lex.next_significant();
         let c = parser.lex.next_significant();
@@ -114,7 +115,9 @@ fn read_subsection(
             _ => None,
         };
         let Some((in_use, offset, generation)) = layout else {
+            // Not an entry: whoever reads these tokens next reports them.
             parser.lex.set_pos(before);
+            parser.lex.truncate_diagnostics(diag_len);
             break;
         };
         found += 1;
@@ -149,9 +152,18 @@ fn read_subsection(
             };
             EntryState::InUse { offset }
         } else {
-            EntryState::Free {
-                next: u32::try_from(offset).unwrap_or(0),
-            }
+            let next = u32::try_from(offset).unwrap_or_else(|_| {
+                report(
+                    diags,
+                    RawDiagnosticKind::XrefEntryMalformed {
+                        num,
+                        problem: XrefEntryProblem::NextOutOfRange,
+                    },
+                    span,
+                );
+                0
+            });
+            EntryState::Free { next }
         };
         entries.push(XrefEntry {
             num,
@@ -311,5 +323,150 @@ mod tests {
 
         assert_eq!(parsed.trailer, None);
         assert_eq!(codes(&diags), vec!["xref-table-malformed", "trailer-missing"]);
+    }
+
+    #[test]
+    fn a_free_entry_whose_next_does_not_fit_is_reported_and_ends_the_free_list() {
+        // Entry 1 is free with a 10-digit next number above u32::MAX: the entry is kept, read as
+        // the end of the free list, and the number is reported where it is.
+        let src = b"xref\n0 2\n0000000000 65535 f \n9999999999 00000 f \ntrailer\n<< >>";
+        let (parsed, diags) = table(src);
+
+        assert_eq!(
+            parsed.section.entries,
+            vec![
+                XrefEntry {
+                    num: 0,
+                    generation: 65535,
+                    state: EntryState::Free { next: 0 },
+                    span: Some(Span::new(9, 27))
+                },
+                XrefEntry {
+                    num: 1,
+                    generation: 0,
+                    state: EntryState::Free { next: 0 },
+                    span: Some(Span::new(29, 47))
+                },
+            ]
+        );
+        assert_eq!(
+            diags,
+            vec![RawDiagnostic::new(
+                RawDiagnosticKind::XrefEntryMalformed {
+                    num: 1,
+                    problem: XrefEntryProblem::NextOutOfRange
+                },
+                Span::new(29, 47)
+            )]
+        );
+        // Smoke: a next number that fits is kept as written.
+        let fits = b"xref\n0 2\n0000000000 65535 f \n0000000007 00000 f \ntrailer\n<< >>";
+        assert_eq!(
+            table(fits).0.section.entries[1].state,
+            EntryState::Free { next: 7 }
+        );
+    }
+
+    #[test]
+    fn a_malformed_token_where_an_entry_belongs_is_reported_once() {
+        // `0 2` declares two entries, but the second line is the hex string `<4g>`: the entry
+        // reader stops there, and the table reader then finds no header and no `trailer`.
+        let (_, diags) = table(b"xref\n0 2\n0000000000 65535 f \n<4g>\ntrailer\n<< >>");
+
+        assert_eq!(
+            diags,
+            vec![
+                RawDiagnostic::new(
+                    RawDiagnosticKind::XrefSubsectionShort {
+                        first: 0,
+                        declared: 2,
+                        found: 1
+                    },
+                    Span::new(5, 8)
+                ),
+                RawDiagnostic::new(
+                    RawDiagnosticKind::XrefTableMalformed {
+                        detail: "expected a subsection header or `trailer`"
+                    },
+                    Span::new(29, 33)
+                ),
+                RawDiagnostic::new(RawDiagnosticKind::TrailerMissing, Span::new(27, 27)),
+                RawDiagnostic::new(
+                    RawDiagnosticKind::HexStringInvalidChar { byte: b'g' },
+                    Span::new(31, 32)
+                ),
+                RawDiagnostic::new(RawDiagnosticKind::HexStringOddDigits, Span::new(29, 33)),
+            ]
+        );
+        // Smoke: a well-formed second entry reads cleanly.
+        let ok = b"xref\n0 2\n0000000000 65535 f \n0000000015 00000 n \ntrailer\n<< >>";
+        assert_eq!(table(ok).1, vec![]);
+    }
+
+    #[test]
+    fn a_doubled_separator_after_the_offset_is_reported() {
+        // Entry 1 has two spaces between its offset and its generation: 21 bytes, both fields
+        // still 10 and 5 digits wide.
+        let src = b"xref\n0 2\n0000000000 65535 f \n0000000015  00000 n \ntrailer\n<< >>";
+        let (parsed, diags) = table(src);
+
+        assert_eq!(
+            diags,
+            vec![RawDiagnostic::new(
+                RawDiagnosticKind::XrefEntryMalformed {
+                    num: 1,
+                    problem: XrefEntryProblem::Separator
+                },
+                Span::new(29, 48)
+            )]
+        );
+        assert_eq!(
+            parsed.section.entries[1],
+            XrefEntry {
+                num: 1,
+                generation: 0,
+                state: EntryState::InUse { offset: 15 },
+                span: Some(Span::new(29, 48))
+            }
+        );
+        // Smoke: a doubled separator after the generation is reported the same way.
+        let late = b"xref\n0 2\n0000000000 65535 f \n0000000015 00000  n \ntrailer\n<< >>";
+        assert_eq!(
+            table(late).1,
+            vec![RawDiagnostic::new(
+                RawDiagnosticKind::XrefEntryMalformed {
+                    num: 1,
+                    problem: XrefEntryProblem::Separator
+                },
+                Span::new(29, 48)
+            )]
+        );
+    }
+
+    #[test]
+    fn a_trailer_may_nest_to_the_limit() {
+        // The trailer dictionary holds 95 nested arrays: 96 levels with the dictionary itself.
+        let src = format!(
+            "xref\n0 1\n0000000000 65535 f \ntrailer\n<< /A {}{} >>",
+            "[".repeat(95),
+            "]".repeat(95)
+        );
+        let (parsed, diags) = table(src.as_bytes());
+
+        assert_eq!(diags, vec![]);
+        assert_eq!(parsed.section.span, Span::new(0, src.len()));
+        // Smoke: one more array is too deep; the 96th `[` is at 43 + 95.
+        let deeper = format!(
+            "xref\n0 1\n0000000000 65535 f \ntrailer\n<< /A {}{} >>",
+            "[".repeat(96),
+            "]".repeat(96)
+        );
+        assert_eq!(
+            table(deeper.as_bytes()).1,
+            vec![RawDiagnostic::new(
+                RawDiagnosticKind::NestingTooDeep,
+                Span::new(138, 139)
+            )]
+        );
     }
 }

@@ -171,7 +171,8 @@ impl RawDocument {
         let bytes = decoded.bytes;
         let mut lexer = Lexer::new(&bytes[..first.min(bytes.len())]);
         let mut members = Vec::new();
-        for _ in 0..count.min(bytes.len() / 2) {
+        // A huge /N costs nothing: the lexer reaches the end of the header and the loop breaks.
+        for _ in 0..count {
             let (num, rel) = (lexer.next_significant(), lexer.next_significant());
             let (TokenKind::Int(num), TokenKind::Int(rel)) = (num.kind, rel.kind) else {
                 malformed(diags, "header has fewer number pairs than /N", stream.data);

@@ -18,7 +18,7 @@ use std::sync::Arc;
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use pdfxray_raw::{
-    ContainerKind, DecodeIssue, EntryState, FreeListProblem, Name, ObjLocation, ObjRef, Object,
+    ContainerKind, DecodeIssue, Decoded, EntryState, FreeListProblem, Name, ObjLocation, ObjRef, Object,
     RawDiagnostic, RawDiagnosticKind, RawDocument, RawError, Severity, Span, StartXref, XrefKind,
 };
 use pretty_assertions::assert_eq;
@@ -333,6 +333,8 @@ fn a_file_without_any_xref_is_rebuilt_from_object_headers() {
         "<< /A 1 >>"
     );
     assert_eq!(doc.trailer().and_then(|t| t.get_int(b"Size")), Some(3));
+    // The rebuilt section is not anywhere in the file: its span is empty, at 0.
+    assert_eq!(doc.revisions()[0].xref.span, Span::new(0, 0));
 }
 
 #[test]
@@ -655,6 +657,7 @@ fn incremental_updates_form_revisions_oldest_first() {
     );
     assert_eq!(doc.object(ObjRef::new(2, 0)).unwrap().revision, 1);
     assert_eq!(doc.object(ObjRef::new(1, 0)).unwrap().revision, 0);
+    assert_eq!(doc.object_in_revision(ObjRef::new(2, 0), 2), None);
     assert_eq!(doc.object_in_revision(ObjRef::new(2, 0), 5), None);
     assert_eq!(doc.trailer().and_then(|t| t.get_int(b"Prev")), Some(first as i64));
 }
@@ -684,22 +687,34 @@ fn a_prev_chain_that_loops_stops_with_a_diagnostic() {
 
 #[test]
 fn a_prev_pointing_at_nothing_is_reported() {
-    let mut b = Builder::new();
-    b.object(1, 0, "<< /Type /Catalog >>");
-    let at = b.table(2, &[]);
-    b.trailer("/Size 2 /Root 1 0 R /Prev 5");
-    b.startxref(at as u64);
-    let doc = parse(&b.buf);
+    // /Prev 5 points into the header; /Prev -1 is no offset at all and is reported as 0.
+    for (prev, offset) in [("5", 5), ("-1", 0)] {
+        let mut b = Builder::new();
+        b.object(1, 0, "<< /Type /Catalog >>");
+        let at = b.table(2, &[]);
+        b.trailer(&format!("/Size 2 /Root 1 0 R /Prev {prev}"));
+        b.startxref(at as u64);
+        let doc = parse(&b.buf);
 
-    let prev_at = b.buf.windows(7).position(|w| w == b"/Prev 5").unwrap() + "/Prev ".len();
-    assert_eq!(
-        doc.diagnostics(),
-        vec![diag(
-            RawDiagnosticKind::XrefSectionInvalid { offset: 5 },
-            prev_at,
-            prev_at + 1
-        )]
-    );
+        let prev_at = find(&b.buf, b"/Prev ") + "/Prev ".len();
+        assert_eq!(
+            doc.diagnostics(),
+            vec![diag(
+                RawDiagnosticKind::XrefSectionInvalid { offset },
+                prev_at,
+                prev_at + prev.len()
+            )],
+            "/Prev {prev}"
+        );
+        // Smoke: the section that holds the bad /Prev is still the one revision.
+        assert_eq!(
+            doc.revisions()
+                .iter()
+                .map(|r| r.xref.span.start)
+                .collect::<Vec<_>>(),
+            [at]
+        );
+    }
 }
 
 fn zlib(data: &[u8]) -> Vec<u8> {
@@ -772,16 +787,41 @@ fn resolve_follows_chains_and_survives_cycles() {
         Object::Null
     );
     assert_eq!(doc.resolve(&Object::Int(5)).into_owned(), Object::Int(5));
+
+    // Objects 1 to 32 each point at the next one; object 33 is 42.
+    let mut b = Builder::new();
+    for n in 1..33 {
+        b.object(n, 0, &format!("{} 0 R", n + 1));
+    }
+    b.object(33, 0, "42");
+    let xref = b.table(34, &[]);
+    b.trailer("/Size 34 /Root 1 0 R");
+    b.startxref(xref as u64);
+    let long = parse(&b.buf);
+    // From object 2, 42 is reached on the 32nd object read: the most that is followed.
+    assert_eq!(
+        long.resolve(&Object::Ref(ObjRef::new(2, 0))).into_owned(),
+        Object::Int(42)
+    );
+    // Smoke: from object 1 it would take a 33rd read, so the chain gives null.
+    assert_eq!(
+        long.resolve(&Object::Ref(ObjRef::new(1, 0))).into_owned(),
+        Object::Null
+    );
 }
 
 #[test]
 fn encrypted_documents_expose_the_dictionary_and_do_not_decode() {
+    // Streams 3 (no /Type) and 4 (/Type /XObject) are encrypted; stream 5 is a /Type /XRef stream,
+    // which ISO 32000-2 §7.6.1 leaves unencrypted.
     let mut b = Builder::new();
     b.object(1, 0, "<< /Type /Catalog >>");
     b.object(2, 0, "<< /Filter /Standard /V 1 /R 2 /P -4 >>");
     b.stream(3, "/Filter /FlateDecode", &zlib(b"secret"));
-    let xref = b.table(4, &[]);
-    b.trailer("/Size 4 /Root 1 0 R /Encrypt 2 0 R");
+    b.stream(4, "/Type /XObject /Filter /FlateDecode", &zlib(b"secret"));
+    b.stream(5, "/Type /XRef /Filter /FlateDecode", &zlib(b"secret"));
+    let xref = b.table(6, &[]);
+    b.trailer("/Size 6 /Root 1 0 R /Encrypt 2 0 R");
     b.startxref(xref as u64);
     let doc = parse(&b.buf);
 
@@ -789,12 +829,31 @@ fn encrypted_documents_expose_the_dictionary_and_do_not_decode() {
         doc.encryption().unwrap().to_string(),
         "<< /Filter /Standard /V 1 /R 2 /P -4 >>"
     );
-    let obj = doc.object(ObjRef::new(3, 0)).unwrap();
-    let decoded = doc.decode_stream(obj.value.value.as_stream().unwrap()).unwrap();
-    assert_eq!(decoded.issues, vec![DecodeIssue::Encrypted]);
-    assert!(!decoded.complete);
-    assert_eq!(decoded.bytes, zlib(b"secret"));
+    let decode = |num| {
+        let obj = doc.object(ObjRef::new(num, 0)).unwrap();
+        doc.decode_stream(obj.value.value.as_stream().unwrap()).unwrap()
+    };
+    let stored = Decoded {
+        bytes: zlib(b"secret"),
+        filters: vec![Name::new("FlateDecode")],
+        complete: false,
+        applied: 0,
+        issues: vec![DecodeIssue::Encrypted],
+    };
+    assert_eq!(decode(3), stored);
+    assert_eq!(decode(4), stored);
     assert_eq!(doc.diagnostics(), vec![]);
+    // Smoke: the cross-reference stream is decoded.
+    assert_eq!(
+        decode(5),
+        Decoded {
+            bytes: b"secret".to_vec(),
+            filters: vec![Name::new("FlateDecode")],
+            complete: true,
+            applied: 1,
+            issues: vec![],
+        }
+    );
 }
 
 #[test]
@@ -812,23 +871,45 @@ fn a_direct_encrypt_dictionary_is_returned_too() {
     );
 }
 
-/// Table + xref stream + object stream, all unfiltered.
-fn hybrid() -> (Vec<u8>, usize, usize) {
+/// The members of the default object stream: object 2 (the page tree) and object 3 (a page).
+const PAGES: &str = "<< /Type /Pages /Kids [3 0 R] /Count 1 >>";
+const PAGE: &str = "<< /Type /Page /Parent 2 0 R >>";
+/// Xref stream rows (`/W [1 2 1]`) for objects 2 and 3: compressed in stream 5, indexes 0 and 1.
+const ROWS: [u8; 8] = [2, 0, 5, 0, 2, 0, 5, 1];
+
+/// A hybrid file and where its parts are.
+struct Hybrid {
+    bytes: Vec<u8>,
+    /// The classic table, from `xref` to the end of its trailer.
+    table: Span,
+    /// The data of object stream 5.
+    objstm_data: Span,
+}
+
+/// An object stream body holding `two` (object 2) then `three` (object 3), and its `/First`.
+fn members(two: &str, three: &str) -> (String, usize) {
+    let header = format!("2 0 3 {} ", two.len() + 1);
+    (format!("{header}{two}\n{three}"), header.len())
+}
+
+/// Table + xref stream + object stream, all unfiltered, with the default members and rows.
+fn hybrid() -> Hybrid {
+    let (body, first) = members(PAGES, PAGE);
+    hybrid_with(&body, 2, first, &ROWS)
+}
+
+/// Table + xref stream 6 + object stream 5 (`body`, `/N n`, `/First first`), all unfiltered.
+/// `rows` are the xref stream's entries for objects 2 and 3.
+fn hybrid_with(body: &str, n: usize, first: usize, rows: &[u8]) -> Hybrid {
     let mut b = Builder::new();
     b.object(1, 0, "<< /Type /Catalog /Pages 2 0 R >>");
-    // Object stream 5 holds objects 2 and 3.
-    let members = "<< /Type /Pages /Kids [3 0 R] /Count 1 >>\n<< /Type /Page /Parent 2 0 R >>";
-    let header = "2 0 3 42 ";
-    let body = format!("{header}{members}");
-    b.stream(
+    let data = b.stream(
         5,
-        &format!("/Type /ObjStm /N 2 /First {}", header.len()),
+        &format!("/Type /ObjStm /N {n} /First {first}"),
         body.as_bytes(),
     );
-    // Xref stream 6 lists 2 and 3 as compressed.
     let xs = b.buf.len();
-    let rows: Vec<u8> = vec![2, 0, 5, 0, 2, 0, 5, 1];
-    b.stream(6, "/Type /XRef /W [1 2 1] /Index [2 2] /Size 7", &rows);
+    b.stream(6, "/Type /XRef /W [1 2 1] /Index [2 2] /Size 7", rows);
     b.offsets.insert(6, xs);
     // Table: 2 and 3 are free in the table; the stream supplies them.
     let at = b.buf.len();
@@ -837,18 +918,23 @@ fn hybrid() -> (Vec<u8>, usize, usize) {
         "xref\n0 7\n0000000000 65535 f \n{o1:010} 00000 n \n0000000000 00000 f \n0000000000 00000 f \n0000000000 00000 f \n{o5:010} 00000 n \n{o6:010} 00000 n \n"
     ).as_bytes());
     b.trailer(&format!("/Size 7 /Root 1 0 R /XRefStm {xs}"));
+    let table_end = b.buf.len() - 1;
     b.startxref(at as u64);
-    (b.buf, at, xs)
+    Hybrid {
+        bytes: b.buf,
+        table: Span::new(at, table_end),
+        objstm_data: Span::new(data, data + body.len()),
+    }
 }
 
 #[test]
 fn hybrid_files_merge_the_xref_stream_entries() {
-    let (bytes, at, _) = hybrid();
-    let doc = parse(&bytes);
+    let h = hybrid();
+    let doc = parse(&h.bytes);
 
     assert_eq!(doc.diagnostics(), vec![]);
     assert_eq!(doc.revisions().len(), 1);
-    assert_eq!(doc.revisions()[0].xref.span.start, at);
+    assert_eq!(doc.revisions()[0].xref.span, h.table);
     assert_eq!(
         doc.object_refs(),
         (1..=3)
@@ -886,41 +972,153 @@ fn hybrid_files_merge_the_xref_stream_entries() {
 
 #[test]
 fn object_stream_index_mismatch_is_reported() {
-    let (mut bytes, ..) = hybrid();
-    // Swap the indexes recorded for objects 2 and 3.
-    let pos = find(&bytes, &[2, 0, 5, 0, 2, 0, 5, 1]);
-    bytes[pos + 3] = 1;
-    bytes[pos + 7] = 0;
-    let doc = parse(&bytes);
+    // The xref stream swaps the indexes of objects 2 and 3.
+    let (body, first) = members(PAGES, PAGE);
+    let h = hybrid_with(&body, 2, first, &[2, 0, 5, 1, 2, 0, 5, 0]);
+    let doc = parse(&h.bytes);
 
-    let mismatches: Vec<_> = doc
-        .diagnostics()
-        .iter()
-        .filter(|d| d.code() == "objstm-entry-mismatch")
-        .map(|d| d.kind.clone())
-        .collect();
+    let mismatch = |index, expected, found| {
+        diag(
+            RawDiagnosticKind::ObjStmEntryMismatch {
+                stream: ObjRef::new(5, 0),
+                index,
+                expected,
+                found,
+            },
+            h.table.start,
+            h.table.end,
+        )
+    };
     assert_eq!(
-        mismatches,
-        vec![
-            RawDiagnosticKind::ObjStmEntryMismatch {
-                stream: ObjRef::new(5, 0),
-                index: 1,
-                expected: 2,
-                found: Some(3)
-            },
-            RawDiagnosticKind::ObjStmEntryMismatch {
-                stream: ObjRef::new(5, 0),
-                index: 0,
-                expected: 3,
-                found: Some(2)
-            },
-        ]
+        doc.diagnostics(),
+        vec![mismatch(1, 2, Some(3)), mismatch(0, 3, Some(2))]
     );
-    // The members are still found by object number.
+    // Smoke: the members are still found by object number.
     assert_eq!(
         doc.object(ObjRef::new(3, 0)).unwrap().value.value.to_string(),
         "<< /Type /Page /Parent 2 0 R >>"
     );
+}
+
+#[test]
+fn an_unreadable_member_is_reported_after_its_index_is_corrected() {
+    // Both rows say index 0; member 1 (object 3) is a lone `]`.
+    let (body, first) = members(PAGES, "]");
+    let h = hybrid_with(&body, 2, first, &[2, 0, 5, 0, 2, 0, 5, 0]);
+    let doc = parse(&h.bytes);
+
+    assert_eq!(
+        doc.diagnostics(),
+        vec![
+            diag(
+                RawDiagnosticKind::ObjStmMemberMalformed {
+                    stream: ObjRef::new(5, 0),
+                    index: 1
+                },
+                h.objstm_data.start,
+                h.objstm_data.end
+            ),
+            diag(
+                RawDiagnosticKind::ObjStmEntryMismatch {
+                    stream: ObjRef::new(5, 0),
+                    index: 0,
+                    expected: 3,
+                    found: Some(2)
+                },
+                h.table.start,
+                h.table.end
+            ),
+        ]
+    );
+    // Smoke: object 2, at the index its row names, is read normally.
+    assert_eq!(
+        doc.object(ObjRef::new(2, 0)).unwrap().value.value.to_string(),
+        PAGES
+    );
+}
+
+#[test]
+fn an_object_stream_member_may_nest_to_the_limit() {
+    // Object 2 is 96 nested empty arrays (the limit).
+    let nested = format!("{}{}", "[".repeat(96), "]".repeat(96));
+    let (body, first) = members(&nested, PAGE);
+    let h = hybrid_with(&body, 2, first, &ROWS);
+    let doc = parse(&h.bytes);
+
+    assert_eq!(doc.diagnostics(), vec![]);
+    assert_eq!(
+        doc.object(ObjRef::new(2, 0)).unwrap().value.value.to_string(),
+        nested
+    );
+    // Smoke: one level more is too deep, reported on the object stream's data.
+    let deeper = format!("{}{}", "[".repeat(97), "]".repeat(97));
+    let (body, first) = members(&deeper, PAGE);
+    let h = hybrid_with(&body, 2, first, &ROWS);
+    assert_eq!(
+        parse(&h.bytes).diagnostics(),
+        vec![diag(
+            RawDiagnosticKind::NestingTooDeep,
+            h.objstm_data.start,
+            h.objstm_data.end
+        )]
+    );
+}
+
+#[test]
+fn compressed_entries_naming_a_missing_object_stream_are_reported() {
+    // Both rows name object stream 8, which the file does not have.
+    let (body, first) = members(PAGES, PAGE);
+    let h = hybrid_with(&body, 2, first, &[2, 0, 8, 0, 2, 0, 8, 1]);
+    let doc = parse(&h.bytes);
+
+    let missing = |num| {
+        diag(
+            RawDiagnosticKind::ObjStmContainerMissing {
+                obj: ObjRef::new(num, 0),
+                stream: 8,
+            },
+            h.table.start,
+            h.table.end,
+        )
+    };
+    assert_eq!(doc.diagnostics(), vec![missing(2), missing(3)]);
+    // Smoke: the objects cannot be read, the table's own object still can.
+    assert_eq!(doc.object(ObjRef::new(2, 0)), None);
+    assert!(doc.object(ObjRef::new(1, 0)).is_some());
+}
+
+#[test]
+fn an_object_stream_header_shorter_than_n_is_reported() {
+    // /N 2 /First 3, but the header `2 0` holds one pair and there are no member bytes.
+    let short_header = |h: &Hybrid| {
+        let on_data = |kind| diag(kind, h.objstm_data.start, h.objstm_data.end);
+        vec![
+            on_data(RawDiagnosticKind::ObjStmMalformed {
+                stream: ObjRef::new(5, 0),
+                detail: "header has fewer number pairs than /N",
+            }),
+            on_data(RawDiagnosticKind::ObjStmMemberMalformed {
+                stream: ObjRef::new(5, 0),
+                index: 0,
+            }),
+            diag(
+                RawDiagnosticKind::ObjStmEntryMismatch {
+                    stream: ObjRef::new(5, 0),
+                    index: 1,
+                    expected: 3,
+                    found: None,
+                },
+                h.table.start,
+                h.table.end,
+            ),
+        ]
+    };
+    let h = hybrid_with("2 0", 2, 3, &ROWS);
+
+    assert_eq!(parse(&h.bytes).diagnostics(), short_header(&h));
+    // Smoke: a seven-byte header whose second pair is a keyword is reported the same way.
+    let longer = hybrid_with("2 0 x  ", 2, 7, &ROWS);
+    assert_eq!(parse(&longer.bytes).diagnostics(), short_header(&longer));
 }
 
 #[test]
@@ -953,19 +1151,483 @@ fn unterminated_containers_in_objects_are_reported_with_spans() {
 }
 
 #[test]
-fn every_diagnostic_has_a_code_message_and_severity() {
+fn diagnostics_display_their_code_span_and_message() {
+    // Five bytes of junk before the header shift every offset the file records by five.
     let (b, _) = base();
     let mut bytes = b"junk\n".to_vec();
     bytes.extend_from_slice(&b.buf);
     let doc = parse(&bytes);
 
-    for d in doc.diagnostics() {
-        assert!(!d.code().is_empty() && d.code().chars().all(|c| c.is_ascii_lowercase() || c == '-'));
-        assert_ne!(d.kind.to_string(), "");
-        let _ = d.severity();
-    }
     assert_eq!(
-        doc.diagnostics()[0].to_string(),
-        "header-not-at-start at 5..13: the %PDF- header starts at byte 5 instead of byte 0"
+        doc.diagnostics()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>(),
+        vec![
+            "header-not-at-start at 5..13: the %PDF- header starts at byte 5 instead of byte 0",
+            "xref-offset-wrong at 224..242: xref records object 1 0 R at offset 15 but it starts at 20",
+            "xref-offset-wrong at 244..262: xref records object 2 0 R at offset 64 but it starts at 69",
+            "xref-offset-wrong at 264..282: xref records object 3 0 R at offset 121 but it starts at 126",
+            "startxref-wrong at 318..331: startxref records 190 but the newest xref section starts at 195",
+        ]
     );
+    // Smoke: without the junk, the same file has nothing to report.
+    assert_eq!(parse(&b.buf).diagnostics(), vec![]);
+}
+
+#[test]
+fn an_xref_keyword_at_byte_zero_is_not_a_section_but_one_at_byte_one_is() {
+    // `xref` at byte 0, then the header at 5, object 1 and a trailer; no startxref.
+    let mut a = b"xref\n".to_vec();
+    a.extend_from_slice(HEADER);
+    a.extend_from_slice(b"1 0 obj\n<< /Type /Catalog >>\nendobj\ntrailer\n<< /Size 2 /Root 1 0 R >>\n");
+    let end = a.len();
+
+    assert_eq!(
+        parse(&a).diagnostics(),
+        vec![
+            diag(RawDiagnosticKind::HeaderNotAtStart { offset: 5 }, 5, 13),
+            diag(RawDiagnosticKind::StartxrefMissing, end, end),
+            diag(
+                RawDiagnosticKind::XrefRebuilt {
+                    sections: 0,
+                    objects: 1
+                },
+                end,
+                end
+            ),
+        ]
+    );
+    // Smoke: a whole table after one newline is found by the rebuild, so object 1 (which it does
+    // not list) is unreferenced.
+    let mut b = b"\nxref\n0 1\n0000000000 65535 f \ntrailer\n<< /Size 2 /Root 1 0 R >>\n".to_vec();
+    let h = b.len();
+    b.extend_from_slice(HEADER);
+    let o1 = b.len();
+    b.extend_from_slice(b"1 0 obj\n<< /Type /Catalog >>\nendobj\n");
+    let end = b.len();
+    assert_eq!(
+        parse(&b).diagnostics(),
+        vec![
+            diag(RawDiagnosticKind::HeaderNotAtStart { offset: h }, h, h + 8),
+            diag(
+                RawDiagnosticKind::UnreferencedObject {
+                    obj: ObjRef::new(1, 0)
+                },
+                o1,
+                o1 + 7
+            ),
+            diag(RawDiagnosticKind::StartxrefMissing, end, end),
+            diag(
+                RawDiagnosticKind::XrefRebuilt {
+                    sections: 1,
+                    objects: 1
+                },
+                end,
+                end
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_negative_xrefstm_is_reported_as_offset_zero() {
+    // The base file with `/XRefStm -1` in its trailer.
+    let xrefstm = |value: &str| {
+        let mut b = Builder::new();
+        b.object(1, 0, "<< /Type /Catalog /Pages 2 0 R >>");
+        b.object(2, 0, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        b.object(3, 0, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] >>");
+        let xref = b.table(4, &[]);
+        b.trailer(&format!("/Size 4 /Root 1 0 R /XRefStm {value}"));
+        b.startxref(xref as u64);
+        let at = find(&b.buf, b"/XRefStm ") + "/XRefStm ".len();
+        (parse(&b.buf), at)
+    };
+    let (doc, at) = xrefstm("-1");
+
+    assert_eq!(
+        doc.diagnostics(),
+        vec![diag(
+            RawDiagnosticKind::XrefSectionInvalid { offset: 0 },
+            at,
+            at + 2
+        )]
+    );
+    // Smoke: an offset that names no xref stream is reported as written.
+    let (doc, at) = xrefstm("5");
+    assert_eq!(
+        doc.diagnostics(),
+        vec![diag(
+            RawDiagnosticKind::XrefSectionInvalid { offset: 5 },
+            at,
+            at + 1
+        )]
+    );
+}
+
+#[test]
+fn at_most_ten_thousand_revisions_are_followed() {
+    // 10 001 tables, each listing object 1, each with /Prev to the one before and its own
+    // startxref and %%EOF.
+    let mut b = Builder::new();
+    b.object(1, 0, "<< /Type /Catalog >>");
+    let mut starts: Vec<usize> = Vec::new();
+    for _ in 0..10_001 {
+        let at = b.table(2, &[]);
+        match starts.last() {
+            None => b.trailer("/Size 2 /Root 1 0 R"),
+            Some(prev) => b.trailer(&format!("/Size 2 /Root 1 0 R /Prev {prev}")),
+        };
+        b.startxref(at as u64);
+        starts.push(at);
+    }
+    let doc = parse(&b.buf);
+
+    // The newest 10 000 are kept, oldest first; the oldest table is dropped without a diagnostic.
+    assert_eq!(
+        doc.revisions()
+            .iter()
+            .map(|r| (r.index, r.xref.span.start))
+            .collect::<Vec<_>>(),
+        starts[1..].iter().copied().enumerate().collect::<Vec<_>>()
+    );
+    assert_eq!(doc.diagnostics(), vec![]);
+    // Smoke: object 1 is read from the newest revision.
+    assert_eq!(doc.object(ObjRef::new(1, 0)).unwrap().revision, 9_999);
+}
+
+#[test]
+fn a_prev_pointing_at_nothing_falls_back_to_an_older_unvisited_section() {
+    // Section A (with its startxref), section B with /Prev 99999 (past the end of the file),
+    // section C that nothing points at, then the final startxref naming B.
+    let mut b = Builder::new();
+    b.object(1, 0, "<< /Type /Catalog >>");
+    let a = b.table(2, &[]);
+    b.trailer("/Size 2 /Root 1 0 R");
+    b.startxref(a as u64);
+    let sb = b.table(2, &[]);
+    b.trailer("/Size 2 /Root 1 0 R /Prev 99999");
+    let c = b.table(2, &[]);
+    b.trailer("/Size 2 /Root 1 0 R");
+    b.startxref(sb as u64);
+    let doc = parse(&b.buf);
+
+    assert!(c > sb && sb > a, "C {c} is after B {sb}, which is after A {a}");
+    // A is older than B and closer to nothing else: it is taken, not C, which comes after B.
+    assert_eq!(
+        doc.revisions()
+            .iter()
+            .map(|r| (r.index, r.xref.span.start))
+            .collect::<Vec<_>>(),
+        [(0, a), (1, sb)]
+    );
+    let prev_at = find(&b.buf, b"99999");
+    assert_eq!(
+        doc.diagnostics(),
+        vec![diag(
+            RawDiagnosticKind::XrefSectionOffsetWrong {
+                recorded: 99_999,
+                actual: a as u64
+            },
+            prev_at,
+            prev_at + 5
+        )]
+    );
+    // Smoke: A keeps its own startxref.
+    assert_eq!(doc.revisions()[0].startxref.map(|s| s.offset), Some(a as u64));
+}
+
+#[test]
+fn a_rebuilt_trailer_may_nest_to_the_limit() {
+    // No xref; the trailer holds 95 nested arrays (96 levels with the dictionary) before /Size.
+    let mut b = Builder::new();
+    b.object(1, 0, "<< /Type /Catalog >>");
+    b.raw(
+        format!(
+            "trailer\n<< /A {}{} /Size 2 /Root 1 0 R >>\n",
+            "[".repeat(95),
+            "]".repeat(95)
+        )
+        .as_bytes(),
+    );
+    let end = b.buf.len();
+    let doc = parse(&b.buf);
+
+    assert_eq!(
+        doc.trailer()
+            .unwrap()
+            .keys()
+            .map(Name::to_string_lossy)
+            .collect::<Vec<_>>(),
+        ["A", "Size", "Root"]
+    );
+    assert_eq!(
+        doc.diagnostics(),
+        vec![
+            diag(RawDiagnosticKind::StartxrefMissing, end, end),
+            diag(
+                RawDiagnosticKind::XrefRebuilt {
+                    sections: 0,
+                    objects: 1
+                },
+                end,
+                end
+            ),
+        ]
+    );
+    // Smoke: /Root is read after the nested arrays.
+    assert_eq!(
+        doc.trailer().unwrap().get(b"Root").map(|v| &v.value),
+        Some(&Object::Ref(ObjRef::new(1, 0)))
+    );
+}
+
+#[test]
+fn a_wrong_startxref_with_no_xref_anywhere_is_reported_once() {
+    // Object 1 and a trailer, no xref section; startxref says 9999, past the end of the file.
+    let mut b = Builder::new();
+    b.object(1, 0, "<< /Type /Catalog >>");
+    b.raw(b"trailer\n<< /Size 2 /Root 1 0 R >>\n");
+    let sx = b.buf.len();
+    b.startxref(9999);
+    let end = b.buf.len();
+    let doc = parse(&b.buf);
+
+    let sx_span = Span::new(sx, sx + "startxref\n9999".len());
+    assert_eq!(
+        doc.diagnostics(),
+        vec![
+            diag(
+                RawDiagnosticKind::StartxrefWrong {
+                    recorded: 9999,
+                    actual: None
+                },
+                sx_span.start,
+                sx_span.end
+            ),
+            diag(
+                RawDiagnosticKind::XrefRebuilt {
+                    sections: 0,
+                    objects: 1
+                },
+                end,
+                end
+            ),
+        ]
+    );
+    // Smoke: the rebuilt revision still records the startxref and %%EOF that close the file.
+    assert_eq!(
+        doc.revisions()[0].startxref,
+        Some(StartXref {
+            offset: 9999,
+            span: sx_span
+        })
+    );
+    assert_eq!(doc.revisions()[0].eof, Some(Span::new(end - 6, end - 1)));
+}
+
+#[test]
+fn the_last_of_two_startxrefs_closes_the_newest_revision() {
+    // The base file, then a second `startxref` naming the same table and a second %%EOF.
+    let (mut b, xref) = base();
+    let first = rfind(&b.buf, b"startxref");
+    let second = b.buf.len();
+    b.startxref(xref as u64);
+    let doc = parse(&b.buf);
+
+    let span_at = |at: usize| Span::new(at, at + "startxref\n".len() + xref.to_string().len());
+    assert_eq!(
+        doc.revisions()[0].startxref,
+        Some(StartXref {
+            offset: xref as u64,
+            span: span_at(second)
+        })
+    );
+    assert_eq!(doc.diagnostics(), vec![]);
+    // Smoke: without the second one, the first closes it.
+    let (base_only, _) = base();
+    assert_eq!(
+        parse(&base_only.buf).revisions()[0].startxref,
+        Some(StartXref {
+            offset: xref as u64,
+            span: span_at(first)
+        })
+    );
+}
+
+#[test]
+fn a_startxref_of_zero_after_an_older_revision_is_accepted() {
+    // Two revisions; the older one is closed by `startxref 0`, as the first-page trailer of a
+    // linearized file is (ISO 32000-2 Annex F).
+    let older = |closing: u64| {
+        let mut b = Builder::new();
+        b.object(1, 0, "<< /Type /Catalog >>");
+        b.object(2, 0, "(old)");
+        let first = b.table(3, &[]);
+        b.trailer("/Size 3 /Root 1 0 R");
+        let sx = b.buf.len();
+        b.startxref(closing);
+        let new = b.object(2, 0, "(new)");
+        let second = b.buf.len();
+        b.raw(format!("xref\n0 1\n0000000000 65535 f \n2 1\n{new:010} 00000 n \n").as_bytes());
+        b.trailer(&format!("/Size 3 /Root 1 0 R /Prev {first}"));
+        b.startxref(second as u64);
+        (parse(&b.buf), first, sx)
+    };
+    let (doc, ..) = older(0);
+
+    assert_eq!(doc.diagnostics(), vec![]);
+    // Smoke: any other offset that names no section is wrong.
+    let (doc, first, sx) = older(7);
+    assert_eq!(
+        doc.diagnostics(),
+        vec![diag(
+            RawDiagnosticKind::StartxrefWrong {
+                recorded: 7,
+                actual: Some(first as u64)
+            },
+            sx,
+            sx + "startxref\n7".len()
+        )]
+    );
+}
+
+#[test]
+fn an_empty_table_needs_a_size_of_zero_only() {
+    // Object 1, then a table with no entries and `/Size 0`.
+    let empty_table = |size: &str| {
+        let mut b = Builder::new();
+        let o1 = b.object(1, 0, "<< /Type /Catalog >>");
+        let at = b.buf.len();
+        b.raw(b"xref\n0 0\n");
+        b.trailer(&format!("/Size {size} /Root 1 0 R"));
+        b.startxref(at as u64);
+        let size_at = find(&b.buf, b"/Size ") + "/Size ".len();
+        (parse(&b.buf), o1, size_at)
+    };
+    let (doc, o1, _) = empty_table("0");
+
+    let unreferenced = diag(
+        RawDiagnosticKind::UnreferencedObject {
+            obj: ObjRef::new(1, 0),
+        },
+        o1,
+        o1 + 7,
+    );
+    assert_eq!(doc.diagnostics(), vec![unreferenced.clone()]);
+    // Smoke: a negative /Size is inconsistent even with no entries.
+    let (doc, _, size_at) = empty_table("-1");
+    assert_eq!(
+        doc.diagnostics(),
+        vec![
+            unreferenced,
+            diag(
+                RawDiagnosticKind::TrailerSizeInconsistent {
+                    size: -1,
+                    required: 0
+                },
+                size_at,
+                size_at + 2
+            ),
+        ]
+    );
+}
+
+#[test]
+fn only_the_newest_trailer_needs_a_root() {
+    // One revision whose trailer has /Size only.
+    let mut b = Builder::new();
+    b.object(1, 0, "<< /Type /Catalog >>");
+    let xref = b.table(2, &[]);
+    b.trailer("/Size 2");
+    let trailer_end = b.buf.len() - 1;
+    b.startxref(xref as u64);
+    let doc = parse(&b.buf);
+
+    assert_eq!(
+        doc.diagnostics(),
+        vec![diag(
+            RawDiagnosticKind::TrailerKeyMissing { key: "Root" },
+            xref,
+            trailer_end
+        )]
+    );
+    // Smoke: the same trailer in an older revision, under a newest one with /Root, is fine.
+    let second = b.buf.len();
+    b.raw(b"xref\n0 1\n0000000000 65535 f \n");
+    b.trailer(&format!("/Size 2 /Root 1 0 R /Prev {xref}"));
+    b.startxref(second as u64);
+    assert_eq!(parse(&b.buf).diagnostics(), vec![]);
+}
+
+#[test]
+fn an_object_starting_where_stream_data_ends_is_not_inside_the_stream() {
+    // Stream 2 declares 4 bytes (`abc` and LF) and has no `endstream`; object 7 starts right
+    // after those 4 bytes, at h, and no xref entry lists it.
+    let mut b = Builder::new();
+    b.object(1, 0, "<< /Type /Catalog >>");
+    let two = b.buf.len();
+    b.raw(b"2 0 obj\n<< /Length 4 >>\nstream\nabc\n");
+    b.offsets.insert(2, two);
+    let h = b.buf.len();
+    b.raw(b"7 0 obj (x) endobj\n");
+    let xref = b.table(3, &[]);
+    b.trailer("/Size 3 /Root 1 0 R");
+    b.startxref(xref as u64);
+    let doc = parse(&b.buf);
+
+    assert_eq!(
+        doc.diagnostics(),
+        vec![
+            diag(RawDiagnosticKind::MissingEndstream, h, h),
+            diag(RawDiagnosticKind::MissingEndobj, h, h),
+            diag(
+                RawDiagnosticKind::UnreferencedObject {
+                    obj: ObjRef::new(7, 0)
+                },
+                h,
+                h + 7
+            ),
+        ]
+    );
+    // Smoke: with /Length 5 the data covers the `7`, and the header is inside the stream.
+    let mut longer = b.buf.clone();
+    longer[two + "2 0 obj\n<< /Length ".len()] = b'5';
+    assert_eq!(
+        parse(&longer).diagnostics(),
+        vec![
+            diag(RawDiagnosticKind::MissingEndstream, h + 1, h + 1),
+            diag(RawDiagnosticKind::MissingEndobj, h + 2, h + 2),
+        ]
+    );
+}
+
+#[test]
+fn an_object_listed_twice_in_one_table_is_reported() {
+    // Subsection `0 2` lists object 1, then subsection `1 1` lists it again at the same offset.
+    let table = |second: &str| {
+        let mut b = Builder::new();
+        let o1 = b.object(1, 0, "<< /Type /Catalog >>");
+        let at = b.buf.len();
+        b.raw(format!("xref\n0 2\n0000000000 65535 f \n{o1:010} 00000 n \n1 1\n{second}").as_bytes());
+        b.trailer("/Size 2 /Root 1 0 R");
+        b.startxref(at as u64);
+        (parse(&b.buf), o1, at)
+    };
+    let o1 = table("").1;
+    let (doc, _, at) = table(&format!("{o1:010} 00000 n \n"));
+
+    assert_eq!(
+        doc.diagnostics(),
+        vec![diag(
+            RawDiagnosticKind::XrefDuplicateEntry { num: 1 },
+            at + 53,
+            at + 71
+        )]
+    );
+    // Smoke: a free entry listed after the in-use one does not hide it and is not reported.
+    let (doc, ..) = table("0000000000 00000 f \n");
+    assert_eq!(doc.diagnostics(), vec![]);
+    assert!(doc.object(ObjRef::new(1, 0)).is_some());
 }

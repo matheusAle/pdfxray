@@ -16,16 +16,6 @@ pub enum Severity {
     Error,
 }
 
-impl fmt::Display for Severity {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Info => "info",
-            Self::Warning => "warning",
-            Self::Error => "error",
-        })
-    }
-}
-
 /// A deviation from ISO 32000-2 found while reading raw syntax.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RawDiagnostic {
@@ -74,6 +64,9 @@ pub enum XrefEntryProblem {
     Separator,
     /// The entry is not terminated by a two byte end-of-line (`SP LF`, `SP CR` or `CR LF`).
     Eol,
+    /// A free entry's next free object number is larger than any object number can be; the
+    /// entry is read as ending the free list.
+    NextOutOfRange,
 }
 
 impl fmt::Display for XrefEntryProblem {
@@ -82,6 +75,7 @@ impl fmt::Display for XrefEntryProblem {
             Self::FieldWidth => "offset is not 10 digits or generation is not 5 digits",
             Self::Separator => "fields are not separated by a single space",
             Self::Eol => "entry does not end with a two byte end-of-line marker",
+            Self::NextOutOfRange => "the next free object number is out of range",
         })
     }
 }
@@ -703,7 +697,8 @@ mod tests {
 
     use super::*;
 
-    /// One value of every kind.
+    /// One value of every kind, plus both arms of every `Option` field and every value of the
+    /// enums a kind holds.
     fn every_kind() -> Vec<RawDiagnosticKind> {
         use RawDiagnosticKind as K;
         let obj = ObjRef::new(7, 0);
@@ -713,6 +708,10 @@ mod tests {
             K::StartxrefWrong {
                 recorded: 1,
                 actual: None,
+            },
+            K::StartxrefWrong {
+                recorded: 1,
+                actual: Some(2),
             },
             K::XrefRebuilt {
                 sections: 1,
@@ -726,7 +725,19 @@ mod tests {
             K::XrefTableMalformed { detail: "x" },
             K::XrefEntryMalformed {
                 num: 1,
+                problem: XrefEntryProblem::FieldWidth,
+            },
+            K::XrefEntryMalformed {
+                num: 1,
+                problem: XrefEntryProblem::Separator,
+            },
+            K::XrefEntryMalformed {
+                num: 1,
                 problem: XrefEntryProblem::Eol,
+            },
+            K::XrefEntryMalformed {
+                num: 1,
+                problem: XrefEntryProblem::NextOutOfRange,
             },
             K::XrefSubsectionShort {
                 first: 0,
@@ -749,6 +760,11 @@ mod tests {
                 recorded: 1,
                 actual: Some(2),
             },
+            K::XrefOffsetWrong {
+                obj,
+                recorded: 1,
+                actual: None,
+            },
             K::ObjectNumberMismatch {
                 expected: obj,
                 found: ObjRef::new(8, 0),
@@ -758,6 +774,11 @@ mod tests {
                 declared: Some(1),
                 actual: 2,
             },
+            K::StreamLengthWrong {
+                obj,
+                declared: None,
+                actual: 2,
+            },
             K::StreamKeywordEol,
             K::MissingEndstream,
             K::MissingEndobj,
@@ -765,6 +786,9 @@ mod tests {
             K::DuplicateDictKey { key: Name::new("A") },
             K::DictKeyNotName,
             K::DictValueMissing { key: Name::new("A") },
+            K::UnterminatedContainer {
+                container: ContainerKind::Array,
+            },
             K::UnterminatedContainer {
                 container: ContainerKind::Dict,
             },
@@ -780,7 +804,15 @@ mod tests {
             K::UnreferencedObject { obj },
             K::FreeListBroken {
                 obj: 1,
+                problem: FreeListProblem::HeadNotFree,
+            },
+            K::FreeListBroken {
+                obj: 1,
                 problem: FreeListProblem::Loop,
+            },
+            K::FreeListBroken {
+                obj: 1,
+                problem: FreeListProblem::NextInUse,
             },
             K::ObjStmMalformed {
                 stream: obj,
@@ -792,6 +824,12 @@ mod tests {
                 index: 0,
                 expected: 1,
                 found: None,
+            },
+            K::ObjStmEntryMismatch {
+                stream: obj,
+                index: 0,
+                expected: 1,
+                found: Some(3),
             },
             K::ObjStmMemberMalformed {
                 stream: obj,
@@ -818,6 +856,228 @@ mod tests {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b == b'-' || b.is_ascii_digit())),
             "codes are kebab-case"
+        );
+    }
+
+    #[test]
+    fn every_kind_has_its_code_severity_and_message() {
+        use Severity::{Error, Info, Warning};
+        let described: Vec<(&str, Severity, String)> = every_kind()
+            .iter()
+            .map(|k| (k.code(), k.severity(), k.to_string()))
+            .collect();
+        let expected: Vec<(&str, Severity, &str)> = vec![
+            (
+                "header-not-at-start",
+                Warning,
+                "the %PDF- header starts at byte 3 instead of byte 0",
+            ),
+            (
+                "startxref-missing",
+                Warning,
+                "no usable startxref; xref sections were found by scanning",
+            ),
+            (
+                "startxref-wrong",
+                Error,
+                "startxref records 1 but the file has no xref section",
+            ),
+            (
+                "startxref-wrong",
+                Warning,
+                "startxref records 1 but the newest xref section starts at 2",
+            ),
+            (
+                "xref-rebuilt",
+                Warning,
+                "xref data recovered by scanning the file: 1 section(s), 2 object(s)",
+            ),
+            (
+                "xref-section-offset-wrong",
+                Warning,
+                "xref section recorded at 1 actually starts at 2",
+            ),
+            (
+                "xref-section-invalid",
+                Error,
+                "offset 1 does not point at an xref section; the chain stops here",
+            ),
+            ("xref-table-malformed", Error, "malformed xref table: x"),
+            (
+                "xref-entry-malformed",
+                Info,
+                "xref entry for object 1 is malformed: offset is not 10 digits or generation is not 5 digits",
+            ),
+            (
+                "xref-entry-malformed",
+                Info,
+                "xref entry for object 1 is malformed: fields are not separated by a single space",
+            ),
+            (
+                "xref-entry-malformed",
+                Info,
+                "xref entry for object 1 is malformed: entry does not end with a two byte end-of-line marker",
+            ),
+            (
+                "xref-entry-malformed",
+                Info,
+                "xref entry for object 1 is malformed: the next free object number is out of range",
+            ),
+            (
+                "xref-subsection-short",
+                Warning,
+                "xref subsection starting at 0 declares 2 entries but has 1",
+            ),
+            (
+                "xref-duplicate-entry",
+                Info,
+                "object 1 has more than one entry in the same xref section",
+            ),
+            ("xref-stream-malformed", Error, "malformed xref stream: x"),
+            (
+                "xref-stream-bad-entry-type",
+                Warning,
+                "xref stream entry for object 1 has unknown type 9",
+            ),
+            ("prev-cycle", Error, "the /Prev chain returns to the section at 1"),
+            ("trailer-missing", Warning, "no readable trailer dictionary"),
+            ("trailer-key-missing", Warning, "trailer has no /Root"),
+            ("trailer-key-invalid", Warning, "trailer /Root has the wrong type"),
+            (
+                "trailer-size-inconsistent",
+                Warning,
+                "trailer /Size is 1 but at least 2 is required",
+            ),
+            (
+                "xref-offset-wrong",
+                Warning,
+                "xref records object 7 0 R at offset 1 but it starts at 2",
+            ),
+            (
+                "xref-offset-wrong",
+                Error,
+                "xref records object 7 0 R at offset 1 but it is nowhere in the file",
+            ),
+            (
+                "object-number-mismatch",
+                Warning,
+                "xref entry for 7 0 R points at the header of 8 0 R",
+            ),
+            (
+                "stream-length-wrong",
+                Warning,
+                "stream 7 0 R declares /Length 1 but has 2 data bytes before endstream",
+            ),
+            (
+                "stream-length-wrong",
+                Warning,
+                "stream 7 0 R has no usable /Length; 2 data bytes before endstream",
+            ),
+            (
+                "stream-keyword-eol",
+                Info,
+                "the stream keyword is not followed by CRLF or LF",
+            ),
+            ("missing-endstream", Warning, "stream has no endstream keyword"),
+            ("missing-endobj", Warning, "object has no endobj keyword"),
+            ("empty-object-body", Info, "object has no value"),
+            ("duplicate-dict-key", Info, "dictionary has more than one /A key"),
+            (
+                "dict-key-not-name",
+                Error,
+                "dictionary has a non-name where a key is expected",
+            ),
+            ("dict-value-missing", Error, "dictionary key /A has no value"),
+            ("unterminated-container", Error, "array is not closed"),
+            ("unterminated-container", Error, "dictionary is not closed"),
+            (
+                "nesting-too-deep",
+                Error,
+                "arrays and dictionaries are nested too deeply",
+            ),
+            ("unexpected-keyword", Error, "unexpected keyword `x`"),
+            ("unterminated-string", Error, "string is not closed"),
+            (
+                "hex-string-odd-digits",
+                Info,
+                "hexadecimal string has an odd number of digits; a trailing 0 is assumed",
+            ),
+            (
+                "hex-string-invalid-char",
+                Warning,
+                "hexadecimal string contains byte 0x67",
+            ),
+            (
+                "invalid-name-escape",
+                Warning,
+                "name has # not followed by two hexadecimal digits",
+            ),
+            (
+                "integer-overflow",
+                Warning,
+                "integer does not fit in 64 bits; read as a real",
+            ),
+            ("trailing-data", Info, "1 byte(s) of data after the last %%EOF"),
+            ("missing-eof", Warning, "startxref is not followed by %%EOF"),
+            (
+                "unreferenced-object",
+                Info,
+                "object 7 0 R is in the file body but in no xref section",
+            ),
+            (
+                "free-list-broken",
+                Warning,
+                "free list at object 1: the head of the free list is not a free entry",
+            ),
+            (
+                "free-list-broken",
+                Warning,
+                "free list at object 1: the free list contains a loop",
+            ),
+            (
+                "free-list-broken",
+                Warning,
+                "free list at object 1: a free entry links to an object that is in use",
+            ),
+            ("objstm-malformed", Error, "object stream 7 0 R is malformed: x"),
+            (
+                "objstm-encrypted",
+                Info,
+                "object stream 7 0 R is encrypted; its members cannot be read",
+            ),
+            (
+                "objstm-entry-mismatch",
+                Warning,
+                "xref expects object 1 at index 0 of object stream 7 0 R but the header has no such index",
+            ),
+            (
+                "objstm-entry-mismatch",
+                Warning,
+                "xref expects object 1 at index 0 of object stream 7 0 R but the header has 3",
+            ),
+            (
+                "objstm-member-malformed",
+                Error,
+                "member 0 of object stream 7 0 R is not a valid object",
+            ),
+            (
+                "objstm-container-missing",
+                Error,
+                "object 7 0 R should be in object stream 9, which is missing",
+            ),
+        ];
+
+        assert_eq!(
+            described,
+            expected
+                .into_iter()
+                .map(|(code, severity, message)| (code, severity, message.to_owned()))
+                .collect::<Vec<_>>()
+        );
+        // Smoke: a whole diagnostic puts its code and span before the message.
+        assert_eq!(
+            RawDiagnostic::new(RawDiagnosticKind::MissingEndobj, Span::new(3, 9)).to_string(),
+            "missing-endobj at 3..9: object has no endobj keyword"
         );
     }
 }

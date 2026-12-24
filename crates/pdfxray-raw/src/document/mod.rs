@@ -13,6 +13,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::filters::{DecodeError, DecodeIssue, Decoded, MAX_DECODED_LEN, decode_with, filter_names};
+use crate::numeric::u64_from_usize;
 use crate::object::{Dict, Object, Spanned, Stream};
 use crate::parser::{LengthLookup, LengthSource, NoLengths, parse_indirect};
 use crate::scan::ObjectScan;
@@ -382,7 +383,7 @@ impl RawDocument {
                     value: parsed.value,
                     span: parsed.span,
                     location: ObjLocation::Direct {
-                        offset: u64::try_from(at).unwrap_or(0),
+                        offset: u64_from_usize(at),
                     },
                     revision: found,
                 })
