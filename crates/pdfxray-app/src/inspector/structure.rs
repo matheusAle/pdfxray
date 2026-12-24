@@ -317,6 +317,75 @@ mod tests {
 
     use super::*;
 
+    use egui::Role;
+    use pdfxray_fixtures::{PdfVersion, PdfWriter, Trailer};
+
+    use super::super::tests::{colour_of, fixture_state, inspector, row, section, state_with};
+
+    #[test]
+    fn the_structure_of_a_content_node_links_its_owner_and_finds_its_parent_tree_entry() {
+        // tagged-simple: op 4 is the Tj inside MCID 0, which the H1 (8 0 R) owns; the parent tree
+        // maps key 0 back to it.
+        let harness = inspector(fixture_state(
+            "tagged-simple",
+            RailItem::Tags,
+            NodeId::Op { page: 0, ix: 4 },
+        ));
+
+        assert_eq!(
+            section(&harness, STRUCTURE_SECTION, "Operator"),
+            [
+                row(Role::Link, "Owner: /H1  8 0 R"),
+                row(Role::ListItem, "Lang: en-US (inherited)"),
+                row(Role::ListItem, "ParentTree: [0] → 8 0 R"),
+            ]
+        );
+        // Smoke: the entry that points back is confirmed, not flagged.
+        assert_eq!(colour_of(&harness, "[0] → 8 0 R"), tokens::TEXT);
+    }
+
+    /// A tagged page whose only element, a Figure (8 0 R), has no `/Alt` and owns MCID 0: the
+    /// fill, op 2.
+    fn figure_without_alt() -> Document {
+        let mut w = PdfWriter::new(PdfVersion::V1_7);
+        w.object(
+            1,
+            "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 7 0 R >>",
+        );
+        w.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        w.object(
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /StructParents 0 /Contents 4 0 R >>",
+        );
+        w.stream(4, "", b"/Figure << /MCID 0 >> BDC 0 0 10 10 re f EMC");
+        w.object(7, "<< /Type /StructTreeRoot /K [8 0 R] /ParentTree 9 0 R >>");
+        w.object(8, "<< /Type /StructElem /S /Figure /P 7 0 R /Pg 3 0 R /K 0 >>");
+        w.object(9, "<< /Nums [0 [8 0 R]] >>");
+        w.finish_table(&Trailer::new(1)).unwrap();
+        Document::from_bytes("figure.pdf", w.into_output().unwrap().bytes).unwrap()
+    }
+
+    #[test]
+    fn a_figure_without_alt_says_it_is_missing_in_the_warning_colour() {
+        let harness = inspector(state_with(
+            figure_without_alt(),
+            RailItem::Tags,
+            NodeId::Op { page: 0, ix: 2 },
+        ));
+
+        assert_eq!(
+            section(&harness, STRUCTURE_SECTION, "Operator"),
+            [
+                row(Role::Link, "Owner: /Figure  8 0 R"),
+                row(Role::ListItem, "/Alt: missing"),
+                row(Role::ListItem, "ParentTree: [0] → 8 0 R"),
+            ]
+        );
+        assert_eq!(colour_of(&harness, "missing"), tokens::WARN);
+        // Smoke: the owner is a link, in the accent.
+        assert_eq!(colour_of(&harness, "/Figure  8 0 R"), tokens::ACCENT);
+    }
+
     #[test]
     fn blank_values_are_quoted_and_others_untouched() {
         assert_eq!(visible(" "), "\" \"");

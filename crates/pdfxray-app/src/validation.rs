@@ -644,3 +644,182 @@ impl AppState {
         self.status = format!("Validated against {}: {verdict}", profile.label());
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use pdfxray_core::validation::Locator;
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::test_support::{install_fixture, report_of, wait_until};
+
+    /// A veraPDF that is `found`, whose download waits until `open` is set and whose runs fail.
+    struct Fake {
+        found: Availability,
+        open: AtomicBool,
+    }
+
+    impl Fake {
+        fn new(found: Availability) -> Arc<Self> {
+            Arc::new(Self {
+                found,
+                open: AtomicBool::new(false),
+            })
+        }
+    }
+
+    impl Validator for Fake {
+        fn discover(&self, _explicit: Option<&Path>) -> Availability {
+            self.found.clone()
+        }
+
+        fn install(&self, progress: InstallProgress<'_>) -> Result<String, ValidatorError> {
+            while !self.open.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(2));
+            }
+            progress(5, Some(5));
+            Ok("1.30.3".to_owned())
+        }
+
+        fn validate(
+            &self,
+            _pdf: &Path,
+            _profile: &Profile,
+            _cancel: &Arc<AtomicBool>,
+        ) -> Result<Report, ValidatorError> {
+            Err(ValidatorError::Failed("not in this test".to_owned()))
+        }
+    }
+
+    fn ready() -> Availability {
+        Availability::Ready {
+            version: "1.30.3".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_run_says_how_long_ago_in_seconds_minutes_then_hours() {
+        let ago = |seconds| {
+            RunStamp {
+                profile: Profile::PdfUa1,
+                finished: Instant::now().checked_sub(Duration::from_secs(seconds)).unwrap(),
+                took: Duration::ZERO,
+            }
+            .ago()
+        };
+
+        assert_eq!(
+            [ago(0), ago(59), ago(60), ago(3599), ago(3600)],
+            [
+                "ran 0 s ago",
+                "ran 59 s ago",
+                "ran 1 min ago",
+                "ran 59 min ago",
+                "ran 1 h ago"
+            ]
+        );
+        // Smoke: the run time beside it.
+        assert_eq!(
+            RunStamp {
+                profile: Profile::PdfUa1,
+                finished: Instant::now(),
+                took: Duration::from_millis(840),
+            }
+            .took_text(),
+            "0.8 s"
+        );
+    }
+
+    #[test]
+    fn a_download_alone_keeps_validation_busy_and_starts_from_nothing() {
+        let ctx = Context::default();
+        let fake = Fake::new(Availability::NotInstalled);
+        let validator: Arc<dyn Validator> = fake.clone();
+        let mut validation = ValidationState::default();
+        let idle = validation.is_busy();
+
+        validation.start_install(&ctx, &validator);
+        let downloading = (
+            validation.is_busy(),
+            validation.is_running(),
+            validation.install_progress(),
+        );
+        fake.open.store(true, Ordering::SeqCst);
+        wait_until(|| {
+            validation.poll();
+            (!validation.is_installing()).then_some(())
+        });
+
+        assert!(!idle, "nothing runs before anything was asked");
+        assert_eq!(downloading, (true, false, Some((0, None))));
+        // Smoke: once installed, nothing runs and veraPDF is ready.
+        assert_eq!((validation.is_busy(), validation.is_ready()), (false, true));
+    }
+
+    #[test]
+    fn validate_does_nothing_until_verapdf_is_found() {
+        let ctx = Context::default();
+        let mut state = AppState::default();
+        install_fixture(&mut state, "orphan-mcid");
+        state.validator = Fake::new(ready());
+        let status = state.status.clone();
+
+        // veraPDF has not been looked for.
+        state.validate(&ctx);
+        let unchecked = (state.validation.is_running(), state.status.clone());
+        state.validation.environment = Environment::Known(Availability::NotInstalled);
+        state.validate(&ctx);
+        let missing = (state.validation.is_running(), state.status.clone());
+
+        assert_eq!(unchecked, (false, status.clone()));
+        assert_eq!(missing, (false, status));
+        // Smoke: once found, the run starts.
+        state.validation.environment = Environment::Known(ready());
+        state.validate(&ctx);
+        assert_eq!(
+            (state.validation.is_running(), state.status.as_str()),
+            (true, "Validating against PDF/UA-1…")
+        );
+    }
+
+    #[test]
+    fn a_finding_past_the_nodes_a_rule_shows_lists_all_of_them_and_both_lists_scroll_to_it() {
+        // One finding of 7.1-10, then four of 7.1-3: the fourth of those, finding 4, is past
+        // the three a rule shows.
+        let mut state = AppState::default();
+        install_fixture(&mut state, "orphan-mcid");
+        let mut findings = vec![("7.1-10", Locator::Document)];
+        findings.extend(std::iter::repeat_n(("7.1-3", Locator::Page { index: 0 }), 4));
+        let report = report_of(&findings);
+        state.document.as_ref().unwrap().doc.set_validation(&report);
+        let rule = "ISO 14289-1:2014 7.1-3".to_owned();
+        state.validation.folded.insert(rule.clone());
+        let lists = |state: &AppState| {
+            let v = &state.validation;
+            (
+                v.folded.clone(),
+                v.listed_all.clone(),
+                v.reveal_in_list,
+                v.reveal_in_table,
+            )
+        };
+        let before = lists(&state);
+
+        state.select_finding(4);
+
+        assert_eq!(crate::navigator::validation::SHOWN_NODES, 3);
+        assert_eq!(
+            before,
+            (HashSet::from([rule.clone()]), HashSet::new(), false, false)
+        );
+        assert_eq!(lists(&state), (HashSet::new(), HashSet::from([rule]), true, true));
+        // Smoke: the third of the rule is shown anyway; its group is not opened in full.
+        let mut state_third = AppState::default();
+        install_fixture(&mut state_third, "orphan-mcid");
+        state_third.document.as_ref().unwrap().doc.set_validation(&report);
+        state_third.select_finding(3);
+        assert_eq!(state_third.validation.listed_all, HashSet::new());
+    }
+}

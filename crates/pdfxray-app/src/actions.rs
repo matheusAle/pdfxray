@@ -398,4 +398,50 @@ mod tests {
         assert_eq!(Action::PaintOrder.short_label(), "Paint order");
         assert_eq!(Action::Hide.short_label(), Action::Hide.label());
     }
+
+    #[test]
+    fn go_to_paint_order_is_offered_unless_the_stepper_is_already_there() {
+        let mut state = AppState::default();
+        crate::test_support::install_fixture(&mut state, "graphics-state");
+        let op = |ix| NodeId::Op { page: 0, ix };
+        let offers = |state: &AppState, ix| Action::for_node(state, &op(ix)).contains(&Action::PaintOrder);
+
+        // The stepper is off and rests on op 0: going to op 0 still turns it on.
+        let off = (state.canvas.view.step, offers(&state, 0), offers(&state, 3));
+        // On, it stops at the last operator, 79.
+        state.set_stepper(true);
+        let on = (state.canvas.view.step, offers(&state, 79), offers(&state, 3));
+
+        assert_eq!(off, (pdfxray_core::OpPosition::new(0, 0), true, true));
+        assert_eq!(on, (pdfxray_core::OpPosition::new(0, 79), false, true));
+        // Smoke: the whole list of an operator the stepper is not on.
+        assert_eq!(
+            Action::for_node(&state, &op(3)),
+            [
+                Action::Isolate,
+                Action::Hide,
+                Action::PaintOrder,
+                Action::ShowInTree,
+                Action::CopyId,
+                Action::CopyJson
+            ]
+        );
+    }
+
+    #[test]
+    fn copy_json_is_offered_for_the_diagnostics_the_file_has_and_no_further() {
+        let mut state = AppState::default();
+        crate::test_support::install_fixture(&mut state, "broken-xref-offsets");
+        let count = state.document.as_ref().unwrap().info.diagnostics.len();
+        let last = u32::try_from(count).unwrap() - 1;
+        let copies_json = |ix| Action::for_node(&state, &NodeId::Diagnostic(ix)).contains(&Action::CopyJson);
+
+        assert!(count > 0, "the fixture reports what is broken");
+        assert_eq!((copies_json(last), copies_json(last + 1)), (true, false));
+        // Smoke: the one past the end still has its id to copy.
+        assert_eq!(
+            Action::for_node(&state, &NodeId::Diagnostic(last + 1)),
+            [Action::CopyId]
+        );
+    }
 }

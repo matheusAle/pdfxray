@@ -15,6 +15,7 @@ use pdfxray_core::NodeId;
 use pdfxray_core::diff::Side;
 
 use crate::components::{Icon, ToolButton, context_menu, tooltip};
+use crate::object_facts::thousands;
 use crate::state::{AppState, NavTree, RailItem};
 use crate::theme::{fonts, tokens};
 
@@ -83,19 +84,6 @@ pub fn ui(ui: &mut Ui, state: &mut AppState) {
                 RailItem::Changes => changes::ui(ui, state),
             }
         });
-}
-
-/// `1284` as `1,284`.
-pub(crate) fn thousands(n: usize) -> String {
-    let digits = n.to_string();
-    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    out
 }
 
 /// The unit that follows the row count in the header.

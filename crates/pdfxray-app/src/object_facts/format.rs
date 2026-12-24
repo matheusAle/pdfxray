@@ -178,9 +178,43 @@ mod tests {
         assert_eq!(human_bytes(1229), "1.2 KB");
         assert_eq!(human_bytes(3994), "3.9 KB");
         assert_eq!(human_bytes(5 * 1024 * 1024), "5.0 MB");
-        assert_eq!(thousands(1200), "1,200");
-        assert_eq!(thousands(12), "12");
-        assert_eq!(thousands(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn counts_take_a_comma_every_three_digits_from_the_right() {
+        assert_eq!(
+            [0, 7, 999, 1_200, 1_284, 12_000, 1_234_567].map(thousands),
+            ["0", "7", "999", "1,200", "1,284", "12,000", "1,234,567"]
+        );
+        // Smoke: never a comma in front.
+        assert!(!thousands(123_456).starts_with(','));
+    }
+
+    #[test]
+    fn a_size_of_exactly_one_unit_moves_up_to_that_unit() {
+        // 1024 bytes are 1 KB and 1024 KB are 1 MB: the boundary belongs to the bigger unit.
+        assert_eq!(
+            [1023, 1024, 1024 * 1024 - 1, 1024 * 1024].map(human_bytes),
+            ["1023 B", "1.0 KB", "1024.0 KB", "1.0 MB"]
+        );
+        // Smoke: far from the boundaries nothing changes.
+        assert_eq!(human_bytes(0), "0 B");
+    }
+
+    #[test]
+    fn an_object_number_has_at_most_ten_digits() {
+        // Ten digits is the longest number the reader takes (4294967295 is u32::MAX).
+        assert_eq!(
+            split_refs("4294967295 0 R"),
+            [Piece::Ref(ObjRef::new(u32::MAX, 0))]
+        );
+        // Eleven digits are text, even when their value is small.
+        assert_eq!(
+            split_refs("00000000003 0 R"),
+            [Piece::Text("00000000003 0 R".into())]
+        );
+        // Smoke: the same value with ten digits is a reference.
+        assert_eq!(split_refs("0000000003 0 R"), [Piece::Ref(r(3))]);
     }
 
     #[test]

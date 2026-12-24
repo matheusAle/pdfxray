@@ -372,6 +372,66 @@ mod tests {
         );
     }
 
+    /// A context whose GPU takes textures of at most `max` pixels a side.
+    fn gpu_of(max: usize) -> Context {
+        let ctx = Context::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                max_texture_side: Some(max),
+                ..egui::RawInput::default()
+            },
+            |_| {},
+        );
+        // No GPU here to take the font atlas.
+        output.textures_delta.clear();
+        ctx
+    }
+
+    /// The size of what `render` gave, or the size it refused and the limit.
+    fn outcome(result: &CacheResult) -> Result<(u32, u32), (u32, u32, usize)> {
+        match result {
+            Ok(page) => Ok(page.size),
+            Err(RenderFailure::TooLarge { width, height, max }) => Err((*width, *height, *max)),
+            Err(other) => panic!("{other}"),
+        }
+    }
+
+    #[test]
+    fn a_bitmap_as_large_as_the_gpu_takes_is_uploaded_and_one_side_too_large_is_refused() {
+        // long-doc's pages are 612 × 792 pt: 1224 × 1584 pixels at scale 2.
+        let doc = fixture("long-doc");
+        let page0 = request(0, 2.0);
+
+        let exactly = render(&gpu_of(1584), &doc, &page0);
+        let taller_than = render(&gpu_of(1400), &doc, &page0);
+
+        assert_eq!(outcome(&exactly), Ok((1224, 1584)));
+        // The width fits, the height does not: refused all the same.
+        assert_eq!(outcome(&taller_than), Err((1224, 1584, 1400)));
+        // Smoke: both sides too large is refused too.
+        assert_eq!(
+            outcome(&render(&gpu_of(1100), &doc, &page0)),
+            Err((1224, 1584, 1100))
+        );
+    }
+
+    #[test]
+    fn a_full_cache_drops_the_bitmap_used_least_recently() {
+        let mut cache = PageCache::default();
+        // One more page than the cache keeps, page 0 first.
+        for page in 0..=u32::try_from(CAPACITY).unwrap() {
+            cache.insert(request(page, 1.0), Err(RenderFailure::Stopped));
+        }
+
+        let pages: Vec<PageIx> = cache.entries.iter().map(|(key, _)| key.page).collect();
+
+        assert_eq!(pages, (1..=u32::try_from(CAPACITY).unwrap()).collect::<Vec<_>>());
+        // Smoke: a request already there moves to the end instead of dropping another.
+        cache.insert(request(1, 1.0), Err(RenderFailure::Stopped));
+        assert_eq!(cache.entries.len(), CAPACITY);
+        assert_eq!(cache.entries.last().map(|(key, _)| key.page), Some(1));
+    }
+
     #[test]
     fn the_render_thread_draws_from_the_uis_document_and_lets_go_of_it_when_cleared() {
         let ctx = Context::default();

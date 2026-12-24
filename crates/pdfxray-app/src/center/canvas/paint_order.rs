@@ -256,4 +256,124 @@ mod tests {
         state.set_stepper(false);
         assert_eq!(painting_now(&state), None);
     }
+
+    #[test]
+    fn only_the_operator_at_the_step_while_the_stepper_is_on_is_painting_now() {
+        // Op 53 paints (it strokes the square) but the stepper is at 49.
+        let mut state = stepping("graphics-state", 49);
+        state.select(NodeId::Op { page: 0, ix: 53 });
+        assert_eq!(painting_now(&state), None);
+
+        // The stepper off, the operator at its step selected: not painting now either.
+        let mut state = stepping("graphics-state", 49);
+        state.canvas.view.stepper = false;
+        assert_eq!(state.selection.primary(), Some(&NodeId::Op { page: 0, ix: 49 }));
+        assert_eq!(painting_now(&state), None);
+        // Smoke: on again, it is.
+        state.canvas.view.stepper = true;
+        assert_eq!(
+            painting_now(&state).as_deref(),
+            Some("▶ op #49 · f · painting now")
+        );
+    }
+
+    #[test]
+    fn operands_of_24_characters_are_named_whole_and_longer_ones_cut() {
+        // reading-order-footnote: op 32 shows `(Source: annual report.)`, 24 characters.
+        let mut state = stepping("reading-order-footnote", 32);
+
+        assert_eq!(
+            painting_now(&state).as_deref(),
+            Some("▶ op #32 · Tj (Source: annual report.) · painting now")
+        );
+        // Smoke: op 18's `(Closing remarks follow.)` is 25: cut to 23 and a `…`.
+        state.step_to(OpPosition::new(0, 18));
+        assert_eq!(
+            painting_now(&state).as_deref(),
+            Some("▶ op #18 · Tj (Closing remarks follow… · painting now")
+        );
+    }
+
+    #[test]
+    fn a_page_has_at_most_max_ghosts_ghosts() {
+        // graphics-state's page 0, with its first painting operator repeated as ops 1..=4001.
+        let doc = crate::test_support::fixture("graphics-state");
+        let mut captured = doc.captured(0).unwrap().clone();
+        let paints = captured
+            .ops
+            .iter()
+            .find(|op| op.item_count > 0 && !doc.is_state_only(0, op.ix))
+            .cloned()
+            .unwrap();
+        captured.ops = (1..=4001)
+            .map(|ix| pdfxray_core::capture::OpRecord { ix, ..paints.clone() })
+            .collect();
+
+        let ghost = ghosts(&captured, 0);
+
+        assert_eq!(ghost.boxes.len(), MAX_GHOSTS);
+        assert_eq!(
+            ghost.label.map(|(_, text)| text),
+            Some("not painted yet · ops 1–4001".to_owned())
+        );
+        // Smoke: one fewer than the cap are all drawn.
+        captured.ops.truncate(MAX_GHOSTS - 1);
+        assert_eq!(ghosts(&captured, 0).boxes.len(), MAX_GHOSTS - 1);
+    }
+
+    /// The rectangles `draw_with` outlines for `boxes`, page space taken as screen space.
+    fn drawn(boxes: Vec<Rect>) -> Vec<UiRect> {
+        use pdfxray_core::numeric::f32_from_f64;
+
+        let ghost = Ghost { boxes, label: None };
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            draw_with(
+                ui.painter(),
+                |r| {
+                    UiRect::from_min_max(
+                        egui::pos2(f32_from_f64(r.x0), f32_from_f64(r.y0)),
+                        egui::pos2(f32_from_f64(r.x1), f32_from_f64(r.y1)),
+                    )
+                },
+                &ghost,
+            );
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(rect) => Some(rect.rect),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_ghost_is_drawn_unless_it_is_under_half_a_point_both_ways() {
+        let boxes = vec![
+            // Half a point wide, a fifth tall.
+            Rect::new(0.0, 0.0, 0.5, 0.25),
+            // A fifth wide, half a point tall.
+            Rect::new(10.0, 0.0, 10.25, 0.5),
+            // A hairline: thin, but long.
+            Rect::new(20.0, 0.0, 20.25, 10.0),
+            // A speck.
+            Rect::new(30.0, 0.0, 30.25, 0.25),
+        ];
+        let screen =
+            |x0: f32, y0: f32, x1: f32, y1: f32| UiRect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1));
+
+        assert_eq!(
+            drawn(boxes),
+            [
+                screen(0.0, 0.0, 0.5, 0.25),
+                screen(10.0, 0.0, 10.25, 0.5),
+                screen(20.0, 0.0, 20.25, 10.0),
+            ]
+        );
+        // Smoke: no ghosts, nothing drawn.
+        assert_eq!(drawn(Vec::new()), []);
+    }
 }

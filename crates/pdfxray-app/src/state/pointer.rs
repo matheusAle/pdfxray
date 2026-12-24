@@ -276,3 +276,231 @@ impl AppState {
         (boxes, chosen)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use egui::Vec2;
+    use pdfxray_core::{BoxKind, Document, ObjRef};
+    use pdfxray_fixtures::{PdfVersion, PdfWriter, Trailer};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::test_support::install_fixture;
+    use crate::view::ZoomMode;
+
+    fn elem(n: u32) -> NodeId {
+        NodeId::StructElem(ObjRef::new(n, 0))
+    }
+
+    /// Marked content 0 on page 1 of `struct-rich`: the first line.
+    const FIRST_LINE: NodeId = NodeId::MarkedContent { page: 0, mcid: 0 };
+
+    /// `struct-rich` open, clicks picking structure. Under (25, 366), on the first glyph, the
+    /// hit stack is marked content 0, elements 12, 11 and 10, then the page.
+    fn struct_rich() -> AppState {
+        let mut state = AppState::default();
+        install_fixture(&mut state, "struct-rich");
+        state.canvas.layer_mode = LayerMode::Tags;
+        state
+    }
+
+    fn primary(state: &AppState) -> Option<NodeId> {
+        state.selection.primary().cloned()
+    }
+
+    /// Two 100 × 100 pages, the second turned a quarter (`/Rotate 90`), each with a 40 × 20
+    /// fill at (10, 10), operator 1. The first page's trim box is 0 wide and 40 high, its bleed
+    /// box 40 wide and 0 high.
+    fn boxes() -> AppState {
+        let mut w = PdfWriter::new(PdfVersion::V1_7);
+        w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        w.object(
+            2,
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 100 100] >>",
+        );
+        w.object(
+            3,
+            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /TrimBox [10 10 10 50] /BleedBox [10 10 50 10] >>",
+        );
+        w.object(4, "<< /Type /Page /Parent 2 0 R /Rotate 90 /Contents 5 0 R >>");
+        w.stream(5, "", b"10 10 40 20 re f");
+        w.finish_table(&Trailer::new(1)).unwrap();
+        let doc = Document::from_bytes("boxes.pdf", w.into_output().unwrap().bytes).unwrap();
+        let mut state = AppState::default();
+        state.install(
+            doc,
+            std::path::Path::new("boxes.pdf"),
+            std::time::Duration::ZERO,
+            false,
+        );
+        state
+    }
+
+    /// The zoom after zooming to `node` in a canvas of `view`.
+    fn zoom_to(node: NodeId, view: Vec2) -> (f32, ZoomMode) {
+        let mut state = boxes();
+        state.canvas.viewport = view;
+        state.zoom_to_node(node);
+        (state.canvas.zoom, state.canvas.zoom_mode)
+    }
+
+    /// The 40 × 20 fill of `page`.
+    const fn fill(page: PageIx) -> NodeId {
+        NodeId::Op { page, ix: 1 }
+    }
+
+    #[test]
+    fn alt_click_within_two_points_of_the_last_click_goes_down_the_stack() {
+        let mut state = struct_rich();
+        state.click_page_point(Point::new(25.0, 366.0));
+
+        state.cycle_page_point(Point::new(27.0, 366.0));
+        let across = primary(&state);
+        state.cycle_page_point(Point::new(25.0, 368.0));
+
+        assert_eq!((across, primary(&state)), (Some(elem(12)), Some(elem(11))));
+        // Smoke: the stack is still the one of the first click.
+        assert_eq!(
+            state.drawer.hit_stack.as_ref().unwrap().point,
+            Point::new(25.0, 366.0)
+        );
+    }
+
+    #[test]
+    fn at_four_times_zoom_one_page_point_away_is_another_spot() {
+        // Two screen points are half a page point at 400 %.
+        let mut state = struct_rich();
+        state.set_zoom(4.0);
+        state.click_page_point(Point::new(25.0, 366.0));
+
+        state.cycle_page_point(Point::new(26.0, 366.0));
+
+        assert_eq!(primary(&state), Some(FIRST_LINE));
+        assert_eq!(
+            state.drawer.hit_stack.as_ref().unwrap().point,
+            Point::new(26.0, 366.0)
+        );
+        // Smoke: half a page point away is the same spot.
+        state.cycle_page_point(Point::new(26.5, 366.0));
+        assert_eq!(primary(&state), Some(elem(12)));
+    }
+
+    #[test]
+    fn alt_click_far_away_on_the_same_row_or_column_starts_a_new_stack() {
+        let mut state = struct_rich();
+        state.click_page_point(Point::new(25.0, 366.0));
+
+        // Far to the right, on the same row: nothing but the page is there.
+        state.cycle_page_point(Point::new(390.0, 366.0));
+        let same_row = primary(&state);
+        state.click_page_point(Point::new(25.0, 366.0));
+        // Far down, in the same column.
+        state.cycle_page_point(Point::new(25.0, 10.0));
+
+        assert_eq!(same_row, Some(NodeId::Page(0)));
+        assert_eq!(primary(&state), Some(NodeId::Page(0)));
+        // Smoke: the hit stack is the new point's.
+        assert_eq!(
+            state.drawer.hit_stack.as_ref().unwrap().point,
+            Point::new(25.0, 10.0)
+        );
+    }
+
+    #[test]
+    fn alt_click_where_the_selection_is_not_in_the_stack_starts_at_its_top() {
+        let mut state = struct_rich();
+        state.click_page_point(Point::new(25.0, 366.0));
+        state.select_on_canvas(NodeId::Document);
+
+        state.cycle_page_point(Point::new(25.0, 366.0));
+
+        assert_eq!(primary(&state), Some(FIRST_LINE));
+        // Smoke: the next alt-click goes one down.
+        state.cycle_page_point(Point::new(25.0, 366.0));
+        assert_eq!(primary(&state), Some(elem(12)));
+    }
+
+    #[test]
+    fn alt_click_on_one_of_two_selected_nodes_takes_it_out() {
+        let mut state = struct_rich();
+        state.click_page_point(Point::new(25.0, 366.0));
+        state.select_additional(elem(10));
+
+        state.alt_click_page_point(Point::new(25.0, 366.0));
+
+        assert_eq!(state.selection.nodes(), [elem(10)]);
+        // Smoke: with one node selected, alt-click goes down the stack, from element 10 to the
+        // page.
+        state.alt_click_page_point(Point::new(25.0, 366.0));
+        assert_eq!(state.selection.nodes(), [NodeId::Page(0)]);
+    }
+
+    #[test]
+    fn zoom_to_a_node_fits_it_into_the_view_with_a_margin() {
+        // The view is 140 wide: the 40 × 20 fill gets 100 of it across, 2.5×. On the turned
+        // page it shows 20 wide and 40 high: a 140 square view gives it 100 down, 2.5× again.
+        let unturned = zoom_to(fill(0), Vec2::new(140.0, 280.0));
+        let turned = zoom_to(fill(1), Vec2::new(140.0, 140.0));
+
+        for (zoom, mode) in [unturned, turned] {
+            assert!((zoom - 2.5).abs() < 1e-5, "{zoom}");
+            assert_eq!(mode, ZoomMode::Manual);
+        }
+        // Smoke: the page itself is fitted.
+        let mut state = boxes();
+        state.canvas.viewport = Vec2::new(140.0, 140.0);
+        state.zoom_to_node(NodeId::Page(0));
+        assert_eq!(state.canvas.zoom_mode, ZoomMode::Fit);
+    }
+
+    #[test]
+    fn zoom_to_a_node_or_a_view_without_area_leaves_the_zoom_alone() {
+        let view = Vec2::new(140.0, 140.0);
+        let untouched = (1.0, ZoomMode::Fit);
+
+        let trim = NodeId::PageBox {
+            page: 0,
+            kind: BoxKind::Trim,
+        };
+        let bleed = NodeId::PageBox {
+            page: 0,
+            kind: BoxKind::Bleed,
+        };
+
+        assert_eq!(zoom_to(trim, view), untouched, "a box 0 wide");
+        assert_eq!(zoom_to(bleed, view), untouched, "a box 0 high");
+        assert_eq!(
+            zoom_to(fill(0), Vec2::new(0.0, 140.0)),
+            untouched,
+            "a view 0 wide"
+        );
+        assert_eq!(
+            zoom_to(fill(0), Vec2::new(140.0, 0.0)),
+            untouched,
+            "a view 0 high"
+        );
+        // Smoke: the fill in a view with area zooms.
+        assert_eq!(zoom_to(fill(0), view).1, ZoomMode::Manual);
+    }
+
+    #[test]
+    fn the_label_of_marked_content_is_its_path_and_no_warning() {
+        let mut state = struct_rich();
+        state.select(FIRST_LINE);
+
+        let label = state.selection_label();
+
+        assert_eq!(
+            label,
+            Some(SelectionLabel {
+                text: "H1 · MCID 0".to_owned(),
+                warn: false,
+            })
+        );
+        // Smoke: an untagged operator warns.
+        let mut state = AppState::default();
+        install_fixture(&mut state, "minimal-one-page");
+        state.select(NodeId::Op { page: 0, ix: 3 });
+        assert_eq!(state.selection_label().map(|l| l.warn), Some(true));
+    }
+}

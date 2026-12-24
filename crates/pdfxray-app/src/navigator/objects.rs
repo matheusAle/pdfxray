@@ -5,8 +5,8 @@ use egui::{Align, Layout, Rect, Response, RichText, ScrollArea, Sense, Ui, UiBui
 use pdfxray_core::numeric::f32_from_usize;
 use pdfxray_core::{NodeId, ResKind};
 
-use super::thousands;
 use crate::components::{Annotation, Tone, TreeRow, context_menu};
+use crate::object_facts::thousands;
 use crate::state::{AppState, ObjectRow, ResourceGroup};
 use crate::theme::{fonts, tokens};
 

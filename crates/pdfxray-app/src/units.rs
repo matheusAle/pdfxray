@@ -294,6 +294,21 @@ mod tests {
     }
 
     #[test]
+    fn text_left_as_it_is_is_the_same_text_not_a_copy() {
+        let mm = Lengths::new(Unit::Mm, 1.0);
+
+        // In points, the core's own text, digits and all, is the answer.
+        assert!(matches!(
+            localize("12.345 pt", &Lengths::new(Unit::Pt, 1.0)),
+            Cow::Borrowed("12.345 pt")
+        ));
+        // A unit mark after a word is no length: nothing to rewrite.
+        assert!(matches!(localize("Width pt", &mm), Cow::Borrowed("Width pt")));
+        // Smoke: a length in another unit is new text.
+        assert!(matches!(localize("12.345 pt", &mm), Cow::Owned(text) if text == "4.36 mm"));
+    }
+
+    #[test]
     fn size_shows_width_then_height() {
         let lengths = Lengths::new(Unit::Pt, 1.0);
 

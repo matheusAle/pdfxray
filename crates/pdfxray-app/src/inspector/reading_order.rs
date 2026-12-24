@@ -311,6 +311,104 @@ mod tests {
         ReadingOrder { steps, backtracks }
     }
 
+    use egui_kittest::kittest::{NodeT, Queryable};
+
+    /// The page of reading-order selected on `rail`, with the reading order shown or not: whether
+    /// each of the two sections is open, and the name and disabled flag of each step row.
+    fn sections(rail: RailItem, shown: bool) -> (Vec<bool>, Vec<(String, bool)>) {
+        let mut state = super::super::tests::fixture_state("reading-order", rail, NodeId::Page(0));
+        state.canvas.view.show.reading_order = shown;
+        let harness = super::super::tests::inspector(state);
+        let open = [TITLE, VS_PAINT_TITLE]
+            .iter()
+            .map(|title| {
+                let header = harness.get_by_role_and_label(Role::Button, title);
+                header.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+            })
+            .collect();
+        let rows = harness
+            .query_all_by_role(Role::Button)
+            .filter_map(|node| {
+                let node = node.accesskit_node();
+                let name = node.label().filter(|name| name.starts_with("Step "))?;
+                Some((name, node.is_disabled()))
+            })
+            .collect();
+        (open, rows)
+    }
+
+    #[test]
+    fn the_sections_open_when_the_order_is_shown_or_on_the_tags_entry() {
+        let (content_off, _) = sections(RailItem::Content, false);
+        let (tags_off, _) = sections(RailItem::Tags, false);
+        let (content_on, rows) = sections(RailItem::Content, true);
+
+        assert_eq!(
+            [content_off, tags_off, content_on],
+            [[false, false], [true, true], [true, true]]
+        );
+        // Smoke: the steps are enabled buttons, in reading order.
+        assert_eq!(
+            rows,
+            [
+                ("Step 1: Heading1 · Quarterly report".to_owned(), false),
+                ("Step 2: P · Revenue grew in every region.".to_owned(), false),
+                ("Step 3: Caption · Figure 1: Revenue by region".to_owned(), false),
+                ("Step 4: Figure · Grey square · goes back up".to_owned(), false),
+                ("Step 5: P · Closing remarks follow.".to_owned(), false),
+            ]
+        );
+    }
+
+    /// Where `row` paints the preview of `step` in a row 340 points wide: the left and right
+    /// of its text, and the right of the row.
+    fn preview_span(step: &OrderStep) -> (f32, f32, f32) {
+        let step = step.clone();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(340.0, 60.0))
+            .with_context_setup(crate::theme::install)
+            .build_ui_state(
+                move |ui, right: &mut f32| {
+                    *right = row(ui, &step, "P").rect.max.x;
+                },
+                0.0,
+            );
+        harness.run();
+        let right = *harness.state();
+        let preview = super::super::tests::painted_texts(&harness);
+        let mut found = Vec::new();
+        for clipped in &harness.output().shapes {
+            if let egui::Shape::Text(text) = &clipped.shape
+                && text.galley.elided
+            {
+                found.push((text.pos.x, text.pos.x + text.galley.size().x));
+            }
+        }
+        assert_eq!(found.len(), 1, "one cut preview among {preview:?}");
+        (found[0].0, found[0].1, right)
+    }
+
+    #[test]
+    fn a_long_preview_is_cut_anywhere_six_points_before_the_end_of_the_row() {
+        // A short word, then one too long for any row: cut only at word ends, the preview would
+        // stop after "Hi".
+        let long = format!("Hi {}", "m".repeat(200));
+        let (_, end, right) = preview_span(&step(3, "P", &long, StepKind::Forward));
+
+        let room = right - 6.0;
+        assert!(
+            end <= room && end > room - 16.0,
+            "the cut preview ends at {end}, within a glyph of {room}"
+        );
+        // Smoke: a backtrack row keeps 24 points for its warning icon.
+        let (_, end, right) = preview_span(&step(3, "P", &long, StepKind::Backtrack));
+        let room = right - 24.0;
+        assert!(
+            end <= room && end > room - 16.0,
+            "the cut preview ends at {end}, within a glyph of {room}"
+        );
+    }
+
     #[test]
     fn the_summary_counts_elements_and_backtracks() {
         let one = order(vec![step(1, "P", "", StepKind::First)]);

@@ -74,3 +74,125 @@ pub fn switch_named(ui: &mut Ui, on: &mut bool, label: &str, name: &str) -> Resp
     );
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
+
+#[cfg(test)]
+mod tests {
+    use egui::epaint::{CornerRadius, RectShape};
+    use egui::{Shape, StrokeKind, pos2};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    const LABEL: &str = "Show hidden";
+
+    /// A switch that is off, and the width [`switch_width`] reserved for it.
+    struct Shown {
+        on: bool,
+        reserved: f32,
+        drawn: Rect,
+    }
+
+    fn harness() -> Harness<'static, Shown> {
+        let mut harness = Harness::builder()
+            .with_size(vec2(300.0, 60.0))
+            .with_context_setup(crate::theme::install)
+            .build_ui_state(
+                |ui, state: &mut Shown| {
+                    state.reserved = switch_width(ui, LABEL);
+                    state.drawn = switch(ui, &mut state.on, LABEL).rect;
+                },
+                Shown {
+                    on: false,
+                    reserved: 0.0,
+                    drawn: Rect::NOTHING,
+                },
+            );
+        harness.run();
+        harness
+    }
+
+    /// Every rectangle of the last frame.
+    fn rects<S>(harness: &Harness<'_, S>) -> Vec<RectShape> {
+        fn flatten(shape: &Shape, out: &mut Vec<RectShape>) {
+            match shape {
+                Shape::Vec(shapes) => shapes.iter().for_each(|shape| flatten(shape, out)),
+                Shape::Rect(r) => out.push(r.clone()),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &harness.output().shapes {
+            flatten(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    /// The track of the drawn switch: 26 × 14 at its left end, centred.
+    fn track(drawn: Rect) -> Rect {
+        Rect::from_min_size(pos2(drawn.min.x, drawn.center().y - 7.0), TRACK)
+    }
+
+    #[test]
+    fn a_switch_takes_the_width_it_reserves() {
+        let harness = harness();
+
+        let state = harness.state();
+        assert!(
+            (state.drawn.width() - state.reserved).abs() < 0.01,
+            "drawn {:?}, reserved {}",
+            state.drawn,
+            state.reserved
+        );
+        // Smoke: the track, the gap and the label make it wider than the track alone.
+        assert!(state.reserved > TRACK.x + LABEL_GAP, "{}", state.reserved);
+    }
+
+    #[test]
+    fn a_switch_is_an_enabled_switch_for_assistive_tech() {
+        let mut harness = harness();
+
+        let node = harness.get_by_role_and_label(Role::Switch, LABEL);
+        assert_eq!(
+            (
+                node.accesskit_node().is_disabled(),
+                node.accesskit_node().toggled()
+            ),
+            (false, Some(egui::accesskit::Toggled::False))
+        );
+        // Smoke: a click turns it on.
+        node.click();
+        harness.run();
+        assert!(harness.state().on);
+    }
+
+    #[test]
+    fn the_track_and_its_focus_ring_are_round_at_the_ends() {
+        let mut harness = harness();
+        let track = track(harness.state().drawn);
+        let round = |harness: &Harness<'_, Shown>, at: Rect| -> Vec<(CornerRadius, Option<StrokeKind>)> {
+            rects(harness)
+                .into_iter()
+                .filter(|r| (r.rect.min - at.min).length() < 0.01 && (r.rect.max - at.max).length() < 0.01)
+                .map(|r| {
+                    let ring = (r.stroke.width > 0.0).then_some(r.stroke_kind);
+                    (r.corner_radius, ring)
+                })
+                .collect()
+        };
+        // The off track: a pill, its radius half its 14-point height.
+        assert_eq!(round(&harness, track), [(CornerRadius::same(7), None)]);
+
+        harness.get_by_role_and_label(Role::Switch, LABEL).focus();
+        harness.run();
+
+        // The ring stands 2 points off the track, its corners 2 points rounder.
+        assert_eq!(
+            round(&harness, track.expand(2.0)),
+            [(CornerRadius::same(9), Some(StrokeKind::Outside))]
+        );
+        // Smoke: the focus does not turn it on.
+        assert!(!harness.state().on);
+    }
+}

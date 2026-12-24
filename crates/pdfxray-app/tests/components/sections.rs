@@ -141,3 +141,29 @@ fn a_section_has_no_divider_and_14_px_of_padding_above_and_below() {
     harness.run();
     assert!(harness.query_by_label("row a").is_none());
 }
+
+#[test]
+fn a_section_header_is_an_enabled_button_whether_open_or_closed() {
+    // One open section and one that starts collapsed.
+    let mut harness = builder(vec2(360.0, 200.0)).build_ui(|ui| {
+        on_surface(ui, |ui| {
+            section::show(ui, "enabled-open", "Geometry", |ui| {
+                ui.label("inside geometry");
+            });
+            section::show_with(ui, "enabled-closed", "Image", false, |ui| {
+                ui.label("inside image");
+            });
+        });
+    });
+    harness.run();
+
+    let state = |name: &str| {
+        let node = harness.get_by_role_and_label(Role::Button, name);
+        (!node.accesskit_node().is_disabled(), is_on(&node))
+    };
+    // (enabled, open)
+    assert_eq!([state("Geometry"), state("Image")], [(true, true), (true, false)]);
+    // Smoke: only the open section shows its body.
+    assert!(harness.query_by_label("inside geometry").is_some());
+    assert!(harness.query_by_label("inside image").is_none());
+}

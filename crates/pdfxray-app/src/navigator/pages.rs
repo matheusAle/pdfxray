@@ -609,4 +609,29 @@ mod tests {
         assert_eq!(display_size_text(scaled, Unit::Mm), "141.11 × 141.11 mm");
         assert_eq!(decimal(2.5), "2.5");
     }
+
+    #[test]
+    fn a_size_within_one_point_matches() {
+        // page-boxes page 2 is 300 x 400.
+        let boxes = fixture("page-boxes");
+
+        assert_eq!(
+            [
+                matching_pages(&boxes, "301x400"),
+                matching_pages(&boxes, "300x399"),
+                matching_pages(&boxes, "302x400"),
+            ],
+            [vec![1], vec![1], Vec::<PageIx>::new()]
+        );
+    }
+
+    #[test]
+    fn the_slots_in_view_are_those_the_view_touches() {
+        // Slots are 62 wide with 4 between them: slot n spans 66 n .. 66 n + 62.
+        assert_eq!(visible_slots(0.0, 130.0, 10), (0, 2));
+        assert_eq!(visible_slots(140.0, 200.0, 10), (2, 4));
+        assert_eq!(visible_slots(140.0, 200.0, 3), (2, 3), "never past the last page");
+        // Smoke: a view left of the strip shows the first slot only.
+        assert_eq!(visible_slots(-50.0, 10.0, 10), (0, 1));
+    }
 }

@@ -386,3 +386,57 @@ fn the_page_field_has_room_for_every_digit_of_the_last_page() {
     // Smoke: it is still a compact field, not a stretched one.
     assert!(forty < 48.0, "{forty}");
 }
+
+#[test]
+fn a_selection_made_elsewhere_is_centred_in_the_view_even_when_it_was_in_view() {
+    let mut harness = app();
+    open_fixture(&mut harness, "reading-order");
+    // Page 1 is 400 points tall: at 300 % it is 1,200 pixels, taller than the view.
+    harness.state_mut().state.set_zoom(3.0);
+    harness.run_steps(3);
+    wait_for_render(&mut harness);
+    // The element nearest the middle of the page, on screen once the page's top is in view.
+    let doc = pdfxray_core::Document::open(common::fixture_path("reading-order")).unwrap();
+    let order = doc.reading_order(0, pdfxray_core::ReadingOrderSource::Structure);
+    let step = order
+        .steps
+        .iter()
+        .min_by(|a, b| {
+            let middle = |r: &pdfxray_core::Rect| (f64::midpoint(r.y0, r.y1) - 200.0).abs();
+            middle(&a.rect).total_cmp(&middle(&b.rect))
+        })
+        .unwrap();
+    let centre_on_screen = |harness: &Harness<'_, PdfxrayApp>| {
+        let page = page_rect(harness, 0).unwrap();
+        let zoom = f64::from(harness.state().state.canvas.zoom);
+        let (x, y) = (
+            f64::midpoint(step.rect.x0, step.rect.x1),
+            f64::midpoint(step.rect.y0, step.rect.y1),
+        );
+        page.min + vec2((x * zoom) as f32, ((400.0 - y) * zoom) as f32)
+    };
+
+    harness.state_mut().state.select(step.id.clone());
+    harness.run_steps(4);
+
+    // Centred down the view; across, it is left of the middle, where the view cannot scroll
+    // past the left edge of the pages.
+    let view = canvas_view(&harness).center();
+    let at = centre_on_screen(&harness);
+    assert!((at.y - view.y).abs() < 1.0, "{at:?} vs the centre {view:?}");
+    assert_eq!(offset(&harness).x, 0.0);
+    // Scrolled a little, it stays in view; selected again from elsewhere, it is centred again.
+    harness.hover_at(view);
+    wheel(&mut harness, -80.0);
+    harness.run_steps(4);
+    let moved = centre_on_screen(&harness);
+    assert!((moved.y - view.y).abs() > 40.0, "{moved:?} vs {view:?}");
+    assert!(canvas_view(&harness).contains(moved), "{moved:?}");
+    harness.state_mut().state.select(step.id.clone());
+    harness.run_steps(4);
+    let again = centre_on_screen(&harness);
+    assert!((again.y - view.y).abs() < 1.0, "{again:?} vs the centre {view:?}");
+    assert_eq!(again.x, at.x);
+    // Smoke: the selection is the element, on page 1.
+    assert_eq!(harness.state().state.canvas.page, 0);
+}

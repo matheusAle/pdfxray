@@ -117,7 +117,8 @@ pub(super) fn ui(ui: &mut Ui, state: &mut AppState, facts: &ObjectFacts, action:
                     PropRow::new("Decoded", &decoded).warn(!stream.complete).show(ui);
                     let declared = stream.declared_length.map_or_else(
                         || "missing".to_owned(),
-                        |n| thousands(usize::try_from(n).unwrap_or(0)),
+                        // As the file declares it, a negative length included.
+                        |n| usize::try_from(n).map_or_else(|_| n.to_string(), thousands),
                     );
                     let wrong = stream
                         .declared_length
@@ -191,4 +192,87 @@ fn object_rows(ui: &mut Ui, facts: &ObjectFacts) {
     PropRow::new("Last changed", &last)
         .warn(facts.changed_later)
         .show(ui);
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::vec2;
+    use pdfxray_core::ObjRef;
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::object_facts::Position;
+    use crate::state::RailItem;
+
+    /// The facts of object `num` of `state`'s file, selected on the Objects entry.
+    fn facts_of(mut state: AppState, num: u32) -> ObjectFacts {
+        state.select(NodeId::Object(ObjRef::new(num, 0)));
+        state.refresh_object_facts();
+        ObjectFacts::clone(state.object_facts().unwrap())
+    }
+
+    /// The colour the Position row of `facts` paints `value` in.
+    fn position_colour(facts: ObjectFacts, value: &str) -> egui::Color32 {
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(340.0, 200.0))
+            .with_context_setup(crate::theme::install)
+            .build_ui(move |ui| object_rows(ui, &facts));
+        harness.run();
+        super::super::tests::colour_of(&harness, value)
+    }
+
+    #[test]
+    fn an_object_in_an_object_stream_is_placed_plainly_and_one_placed_nowhere_warns() {
+        // xref-stream-objstm: the catalog (1 0 R) is stored in the object stream 6 0 R.
+        let state = super::super::tests::fixture_state(
+            "xref-stream-objstm",
+            RailItem::Objects,
+            NodeId::Object(ObjRef::new(1, 0)),
+        );
+        let stored = facts_of(state, 1);
+        // The same object as if the cross-reference placed it nowhere.
+        let nowhere = ObjectFacts {
+            position: Position {
+                offset: None,
+                in_object_stream: None,
+                index_ok: true,
+            },
+            ..stored.clone()
+        };
+
+        assert_eq!(
+            position_colour(stored, "inside object stream 6 0 R"),
+            tokens::TEXT
+        );
+        // Smoke: an object placed nowhere is a warning.
+        assert_eq!(position_colour(nowhere, "not in the file"), tokens::WARN);
+    }
+
+    #[test]
+    fn a_negative_length_is_shown_as_the_file_declares_it() {
+        // Object 4 is a content stream of 12 bytes whose dictionary says /Length -5.
+        let mut w = pdfxray_fixtures::PdfWriter::new(pdfxray_fixtures::PdfVersion::V1_7);
+        w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        w.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        w.object(
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+        );
+        w.object(4, "<< /Length -5 >>\nstream\n0 0 1 1 re f\nendstream");
+        w.finish_table(&pdfxray_fixtures::Trailer::new(1)).unwrap();
+        let doc = pdfxray_core::Document::from_bytes("negative.pdf", w.into_output().unwrap().bytes).unwrap();
+        let mut state =
+            super::super::tests::state_with(doc, RailItem::Objects, NodeId::Object(ObjRef::new(4, 0)));
+        state.refresh_object_facts();
+        let harness = super::super::tests::inspector(state);
+
+        assert!(
+            super::super::tests::widgets(&harness)
+                .contains(&super::super::tests::row(egui::Role::ListItem, "/Length: -5")),
+            "{:?}",
+            super::super::tests::widgets(&harness)
+        );
+        // Smoke: the length is flagged, as it is not the 12 bytes the stream has.
+        assert_eq!(super::super::tests::colour_of(&harness, "-5"), tokens::WARN);
+    }
 }

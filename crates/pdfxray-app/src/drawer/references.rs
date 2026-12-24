@@ -226,3 +226,63 @@ fn row(ui: &mut Ui, id: egui::Id, icon: Icon, tint: Color32, name: &str, cells: 
     }
     response.clicked()
 }
+
+#[cfg(test)]
+mod tests {
+    use egui::{CursorIcon, accesskit, pos2};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::drawer::tests::{bounds, drawn, named};
+
+    /// A row naming object 6 0 R, as the "Used by" list draws it.
+    fn used_by_row(ui: &mut Ui, _: &mut AppState) {
+        let cells = [
+            Cell::label("Page", 62.0),
+            Cell::link("6 0 R", 70.0),
+            Cell::dim("/Parent"),
+        ];
+        let _ = row(
+            ui,
+            egui::Id::unique("used-by"),
+            Icon::File,
+            tokens::TEXT_2,
+            "6 0 R",
+            &cells,
+        );
+    }
+
+    #[test]
+    fn a_reference_row_is_an_enabled_link_that_keeps_the_hand_over_its_text() {
+        // A row 500 wide; the pointer then rests on the reference's text, 28 + 62 + 6 in.
+        let mut state = AppState::default();
+        let (_, nodes) = drawn(&mut state, 500.0, None, used_by_row);
+        let links: Vec<(String, bool)> = named(&nodes, accesskit::Role::Link)
+            .into_iter()
+            .map(|(name, node)| (name, node.is_disabled()))
+            .collect();
+        let row_at = bounds(named(&nodes, accesskit::Role::Link)[0].1);
+
+        let on_text = pos2(28.0 + 62.0 + 6.0 + 4.0, row_at.center().y);
+        let cursor = |pointer| {
+            let ctx = egui::Context::default();
+            crate::theme::install(&ctx);
+            let input = || egui::RawInput {
+                events: vec![egui::Event::PointerMoved(pointer)],
+                ..egui::RawInput::default()
+            };
+            let mut icon = CursorIcon::Default;
+            for _ in 0..3 {
+                let mut output = ctx.run_ui(input(), |ui| used_by_row(ui, &mut AppState::default()));
+                output.textures_delta.clear();
+                icon = output.platform_output.cursor_icon;
+            }
+            icon
+        };
+
+        assert_eq!(links, [("6 0 R".to_owned(), false)]);
+        assert_eq!(cursor(on_text), CursorIcon::PointingHand);
+        // Smoke: off the row the pointer is the arrow.
+        assert_eq!(cursor(pos2(250.0, row_at.max.y + 40.0)), CursorIcon::Default);
+    }
+}

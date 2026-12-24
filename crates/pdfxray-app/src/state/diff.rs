@@ -323,11 +323,7 @@ impl DiffSession {
         let shown = self.pages();
         self.page_pairing = pairing;
         self.page = shown
-            .and_then(|(a, b)| {
-                self.page_list()
-                    .iter()
-                    .position(|(la, lb)| (a.is_some() && *la == a) || (b.is_some() && *lb == b))
-            })
+            .and_then(|(a, b)| position_of(&self.page_list(), a, b))
             .unwrap_or(0);
     }
 
@@ -338,9 +334,7 @@ impl DiffSession {
             return Some(matched);
         }
         let m = self.pairing()?.pages.get(matched)?;
-        self.page_list()
-            .iter()
-            .position(|(a, b)| (m.a.is_some() && *a == m.a) || (m.b.is_some() && *b == m.b))
+        position_of(&self.page_list(), m.a, m.b)
     }
 
     /// The selected pair.
@@ -956,12 +950,25 @@ impl AppState {
     }
 }
 
+/// Where in `list` the page pair holding page `a` of A is, or, when no pair holds it, the one
+/// holding page `b` of B. A's page wins even when B's comes first in the list.
+fn position_of(
+    list: &[(Option<PageIx>, Option<PageIx>)],
+    a: Option<PageIx>,
+    b: Option<PageIx>,
+) -> Option<usize> {
+    let of_a = a.and_then(|_| list.iter().position(|(la, _)| *la == a));
+    of_a.or_else(|| b.and_then(|_| list.iter().position(|(_, lb)| *lb == b)))
+}
+
 #[cfg(test)]
 mod tests {
-    use pdfxray_core::diff::{Confidence, PageMatch, PairKind, Residue, SideInfo, Sides};
+    use pdfxray_core::diff::{Confidence, Field, FieldChange, PageMatch, PairKind, Residue, SideInfo, Sides};
+    use pdfxray_fixtures::{PdfVersion, PdfWriter, Trailer};
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::test_support::{fixture, install_fixture};
 
     fn pair(status: Status, page: Option<PageIx>, method: Option<Method>) -> Pair {
         Pair {
@@ -1114,5 +1121,381 @@ mod tests {
             Some(0),
             Some(Method::Anchor)
         )));
+    }
+
+    /// A comparison of two one-page files whose pairing is `pages` and `pairs`, as if the
+    /// pairing thread had answered with them.
+    fn session(pairs: Vec<Pair>, pages: Vec<PageMatch>) -> DiffSession {
+        let a = Arc::new(fixture("minimal-one-page"));
+        let b = LoadedDocument::new(fixture("minimal-one-page"), Path::new("b.pdf"), Duration::ZERO);
+        let mut session = DiffSession::new(&a, b);
+        session.pairing = PairingState::Ready(Arc::new(pairing(pairs, pages)));
+        session
+    }
+
+    /// A pair of `status` on page `a` of A and `b` of B, holding no node of either side.
+    fn pair_on(status: Status, a: Option<PageIx>, b: Option<PageIx>) -> Pair {
+        Pair {
+            a: None,
+            page_a: a,
+            page_b: b,
+            ..pair(status, None, None)
+        }
+    }
+
+    fn matched(a: Option<PageIx>, b: Option<PageIx>) -> PageMatch {
+        page(a, b, Residue::default())
+    }
+
+    /// A file of `count` empty pages.
+    fn pages_pdf(count: usize) -> Document {
+        let mut w = PdfWriter::new(PdfVersion::V1_7);
+        let kids: Vec<String> = (0..count).map(|n| format!("{} 0 R", n + 3)).collect();
+        w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        w.object(
+            2,
+            format!(
+                "<< /Type /Pages /Kids [{}] /Count {count} /MediaBox [0 0 100 100] >>",
+                kids.join(" ")
+            ),
+        );
+        for n in 0..count {
+            w.object(u32::try_from(n + 3).unwrap(), "<< /Type /Page /Parent 2 0 R >>");
+        }
+        w.finish_table(&Trailer::new(1)).unwrap();
+        Document::from_bytes("pages.pdf", w.into_output().unwrap().bytes).unwrap()
+    }
+
+    /// `struct-rich` open, compared with itself; the pairing thread's answer is `sender`'s.
+    fn comparing() -> (AppState, std::sync::mpsc::Sender<Result<Pairing, String>>) {
+        let mut state = AppState::default();
+        install_fixture(&mut state, "struct-rich");
+        state.install_b(fixture("struct-rich"), Path::new("b.pdf"), Duration::ZERO);
+        let (sender, done) = channel();
+        state.diff.as_mut().unwrap().pairing = PairingState::Running {
+            started: Instant::now(),
+            done,
+        };
+        (state, sender)
+    }
+
+    #[test]
+    fn pages_by_number_run_to_the_longer_file_and_the_shorter_one_is_missing_past_its_end() {
+        // A has one page, B three: B's last two pages are alone.
+        let longer_b = session(
+            Vec::new(),
+            vec![
+                matched(Some(0), Some(0)),
+                matched(None, Some(1)),
+                matched(None, Some(2)),
+            ],
+        );
+        // A has two pages, B one.
+        let longer_a = session(
+            Vec::new(),
+            vec![matched(Some(0), Some(0)), matched(Some(1), None)],
+        );
+        // B has no page at all.
+        let empty_b = session(Vec::new(), vec![matched(Some(0), None)]);
+
+        let by_number = |mut s: DiffSession| {
+            s.page_pairing = PagePairing::ByNumber;
+            s.page_list()
+        };
+
+        assert_eq!(
+            by_number(longer_b),
+            [(Some(0), Some(0)), (None, Some(1)), (None, Some(2))]
+        );
+        assert_eq!(by_number(longer_a), [(Some(0), Some(0)), (Some(1), None)]);
+        assert_eq!(by_number(empty_b), [(Some(0), None)]);
+        // Smoke: matched pages are the pairing's own list.
+        let matched_list = session(
+            Vec::new(),
+            vec![matched(Some(1), Some(0)), matched(Some(0), None)],
+        );
+        assert_eq!(matched_list.page_list(), [(Some(1), Some(0)), (Some(0), None)]);
+    }
+
+    #[test]
+    fn switching_to_pages_by_number_keeps_the_page_of_a_on_the_canvas() {
+        // B has a new first page: matched, A's page 2 sits with B's page 3 at index 2. By
+        // number, A's page 2 is the second pair.
+        let mut s = session(
+            Vec::new(),
+            vec![
+                matched(None, Some(0)),
+                matched(Some(0), Some(1)),
+                matched(Some(1), Some(2)),
+            ],
+        );
+        s.page = 2;
+
+        s.set_page_pairing(PagePairing::ByNumber);
+
+        assert_eq!((s.page, s.pages()), (1, Some((Some(1), Some(1)))));
+        // Smoke: picking what is already on changes nothing.
+        s.set_page_pairing(PagePairing::ByNumber);
+        assert_eq!(s.page, 1);
+    }
+
+    #[test]
+    fn switching_back_to_matched_pages_keeps_the_page_of_a_on_the_canvas() {
+        // B has a new first page. By number the canvas shows A's page 2 with B's page 2; matched,
+        // A's page 2 is at index 2, beside B's page 3. Index 1 holds B's page 2, with A's page 1.
+        let mut s = session(
+            Vec::new(),
+            vec![
+                matched(None, Some(0)),
+                matched(Some(0), Some(1)),
+                matched(Some(1), Some(2)),
+            ],
+        );
+        s.page_pairing = PagePairing::ByNumber;
+        s.page = 1;
+
+        s.set_page_pairing(PagePairing::Matched);
+
+        assert_eq!((s.page, s.pages()), (2, Some((Some(1), Some(2)))));
+        // Smoke: a page only B has is found by its page of B.
+        s.page_pairing = PagePairing::ByNumber;
+        s.page = 0;
+        s.set_page_pairing(PagePairing::Matched);
+        assert_eq!(s.pages(), Some((Some(0), Some(1))));
+    }
+
+    #[test]
+    fn a_selected_pair_brings_its_page_pair_by_number_onto_the_canvas() {
+        // B has a new first page; the pair is on A's page 1 and B's page 2, the second matched
+        // page pair but the first by number.
+        let mut s = session(
+            vec![pair_on(Status::Modified, Some(0), Some(1))],
+            vec![matched(None, Some(0)), matched(Some(0), Some(1))],
+        );
+        s.page_pairing = PagePairing::ByNumber;
+
+        s.select_pair(0);
+
+        assert_eq!(
+            (s.selected_index(), s.holding_page(), s.page, s.pages()),
+            (Some(0), Some(1), 0, Some((Some(0), Some(0))))
+        );
+        // Smoke: with matched pages the canvas shows the matched page pair itself.
+        s.page_pairing = PagePairing::Matched;
+        s.select_pair(0);
+        assert_eq!((s.page, s.pages()), (1, Some((Some(0), Some(1)))));
+    }
+
+    #[test]
+    fn a_pair_only_b_has_sits_on_the_page_pair_of_its_page_of_b() {
+        let p = pairing(
+            Vec::new(),
+            vec![matched(Some(0), Some(0)), matched(None, Some(1))],
+        );
+
+        assert_eq!(
+            DiffSession::page_of(&p, &pair_on(Status::Added, None, Some(1))),
+            Some(1)
+        );
+        assert_eq!(
+            DiffSession::page_of(&p, &pair_on(Status::Modified, Some(0), Some(1))),
+            Some(0)
+        );
+        // Smoke: a pair on no page has no page pair.
+        assert_eq!(
+            DiffSession::page_of(&p, &pair_on(Status::Removed, None, None)),
+            None
+        );
+    }
+
+    #[test]
+    fn a_page_only_one_side_has_or_one_stray_mark_is_a_change() {
+        let one_mark = Residue {
+            a: 1,
+            b: 0,
+            only_a: 1,
+            only_b: 0,
+        };
+        let same = || pair_on(Status::Same, Some(0), Some(0));
+        let new_page = pairing(
+            vec![same()],
+            vec![matched(Some(0), Some(0)), matched(None, Some(1))],
+        );
+        let stray_mark = pairing(
+            vec![same()],
+            vec![matched(Some(0), Some(0)), page(Some(1), Some(1), one_mark)],
+        );
+
+        assert_eq!(first_change(&new_page), Some(1));
+        assert_eq!(first_change(&stray_mark), Some(1));
+        let (rows, roots) = change_tree(&new_page, false);
+        assert_eq!(rows, [ChangeRow::Page(1)]);
+        assert_eq!(roots[0].label, "Page 2, only in B");
+        let (rows, roots) = change_tree(&stray_mark, false);
+        assert_eq!(rows, [ChangeRow::Page(1), ChangeRow::Residue(1)]);
+        let children: Vec<&str> = roots[0].children.iter().map(|n| n.label.as_str()).collect();
+        assert_eq!(children, ["Artifacts"]);
+        // Smoke: two identical pages have no change and no row.
+        let unchanged = pairing(vec![same()], vec![matched(Some(0), Some(0))]);
+        assert_eq!(first_change(&unchanged), None);
+        assert_eq!(change_tree(&unchanged, false).0, []);
+    }
+
+    #[test]
+    fn geometry_alone_or_a_degraded_page_of_a_is_low_confidence() {
+        let mut geometry = pair(Status::Same, Some(0), Some(Method::Anchor));
+        geometry.confidence.rung = Some(Rung::Geometry);
+        let mut degraded_a = pair(Status::Same, Some(0), Some(Method::Anchor));
+        degraded_a.confidence.degraded_a = true;
+
+        assert_eq!(
+            [low_confidence(&geometry), low_confidence(&degraded_a)],
+            [true, true]
+        );
+        // Smoke: the same role and text is evidence enough.
+        let mut text = pair(Status::Same, Some(0), Some(Method::Anchor));
+        text.confidence.rung = Some(Rung::RoleText);
+        assert!(!low_confidence(&text));
+    }
+
+    #[test]
+    fn the_summary_of_a_pair_names_the_fields_that_changed_only_when_some_did() {
+        let mut changed = pair(Status::Modified, Some(0), Some(Method::Anchor));
+        changed.changed = vec![
+            FieldChange {
+                field: Field::Alt,
+                a: None,
+                b: Some("A cat".to_owned()),
+            },
+            FieldChange {
+                field: Field::Lang,
+                a: Some("en".to_owned()),
+                b: Some("fr".to_owned()),
+            },
+        ];
+        let moved = pair(Status::Moved, Some(0), Some(Method::Anchor));
+
+        assert_eq!(pair_summary(&changed), "modified P: alt, lang");
+        assert_eq!(pair_summary(&moved), "moved P");
+        // Smoke: a reordered pair found on weak evidence says both.
+        let mut weak = pair(Status::Modified, Some(0), Some(Method::Bounded));
+        weak.reordered = true;
+        assert_eq!(pair_summary(&weak), "modified P · reordered · low confidence");
+    }
+
+    #[test]
+    fn a_new_comparison_outlines_the_changes_with_their_names_and_nothing_else() {
+        let (state, _sender) = comparing();
+
+        let diff = state.diff.as_ref().unwrap();
+
+        assert_eq!(
+            diff.show,
+            ChangeShow {
+                unchanged: false,
+                labels: true,
+                nesting: false,
+            }
+        );
+        // Smoke: it enters side by side, B active, without the reading order.
+        assert_eq!(
+            (diff.mode, diff.active, diff.order),
+            (Mode::SideBySide, Side::B, false)
+        );
+    }
+
+    #[test]
+    fn ending_a_comparison_keeps_a_selection_of_a_and_drops_one_of_b() {
+        let (mut state, _sender) = comparing();
+        let element = NodeId::StructElem(pdfxray_core::ObjRef::new(12, 0));
+        state.select(element.clone());
+
+        state.end_diff();
+
+        assert_eq!(
+            (state.in_diff(), state.selection.side(), state.selection.nodes()),
+            (false, Side::A, [element.clone()].as_slice())
+        );
+        // Smoke: a node of B does not survive the comparison; A's document is selected instead.
+        let (mut state, _sender) = comparing();
+        state.select_in(Side::B, element);
+        state.end_diff();
+        assert_eq!(
+            (state.selection.side(), state.selection.nodes()),
+            (Side::A, [NodeId::Document].as_slice())
+        );
+    }
+
+    #[test]
+    fn a_comparison_warns_above_the_page_budget_and_not_at_it() {
+        let mut state = AppState::default();
+        install_fixture(&mut state, "minimal-one-page");
+
+        state.install_b(pages_pdf(PAGE_BUDGET), Path::new("b.pdf"), Duration::ZERO);
+
+        assert_eq!(state.status, super::super::READY);
+        // Smoke: one page more and the status bar warns.
+        state.install_b(pages_pdf(PAGE_BUDGET + 1), Path::new("b.pdf"), Duration::ZERO);
+        assert_eq!(
+            state.status,
+            "Comparing 301-page documents: above 300 pages a comparison takes a lot of memory and \
+             time"
+        );
+    }
+
+    #[test]
+    fn two_files_without_a_change_open_on_their_first_page_pair() {
+        let (mut state, sender) = comparing();
+        state.clear_selection();
+        state.diff.as_mut().unwrap().page = 1;
+        // Two pages each, paired, nothing changed.
+        sender
+            .send(Ok(pairing(
+                vec![pair_on(Status::Same, Some(1), Some(1))],
+                vec![matched(Some(0), Some(0)), matched(Some(1), Some(1))],
+            )))
+            .unwrap();
+
+        state.poll_diff(&egui::Context::default());
+
+        let diff = state.diff.as_ref().unwrap();
+        assert_eq!(
+            (diff.page_pairing, diff.page, diff.pages()),
+            (PagePairing::Matched, 0, Some((Some(0), Some(0))))
+        );
+        // Smoke: they are related, so the status bar does not say otherwise.
+        assert_eq!(state.status, super::super::READY);
+    }
+
+    #[test]
+    fn page_pairs_the_user_picked_while_pairing_stay_when_the_pairing_arrives() {
+        // Two related files that differ on their second page.
+        let related = || {
+            pairing(
+                vec![pair_on(Status::Modified, Some(1), Some(1))],
+                vec![matched(Some(0), Some(0)), matched(Some(1), Some(1))],
+            )
+        };
+        let (mut state, sender) = comparing();
+        state.clear_selection();
+        state
+            .diff
+            .as_mut()
+            .unwrap()
+            .set_page_pairing(PagePairing::ByNumber);
+        sender.send(Ok(related())).unwrap();
+
+        state.poll_diff(&egui::Context::default());
+
+        let diff = state.diff.as_ref().unwrap();
+        assert_eq!((diff.page_pairing, diff.page), (PagePairing::ByNumber, 0));
+        assert_eq!(state.status, super::super::READY);
+        // Smoke: left to choose, related files are matched and open on the page that changed.
+        let (mut state, sender) = comparing();
+        state.clear_selection();
+        sender.send(Ok(related())).unwrap();
+        state.poll_diff(&egui::Context::default());
+        let diff = state.diff.as_ref().unwrap();
+        assert_eq!((diff.page_pairing, diff.page), (PagePairing::Matched, 1));
     }
 }

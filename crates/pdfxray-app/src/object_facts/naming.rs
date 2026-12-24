@@ -100,3 +100,62 @@ pub(super) fn subtitle_of(
         },
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn a_content_stream_counts_its_operators_in_the_singular_for_one() {
+        let subtitle = |ops: Option<usize>| {
+            subtitle_of(
+                ObjectKind::ContentStream,
+                Some(0),
+                ops,
+                &[],
+                None,
+                "Content stream",
+            )
+        };
+
+        assert_eq!(
+            [subtitle(Some(1)), subtitle(Some(2)), subtitle(Some(0))],
+            [
+                "Page 1’s drawing instructions · 1 operator",
+                "Page 1’s drawing instructions · 2 operators",
+                "Page 1’s drawing instructions · 0 operators",
+            ]
+        );
+        // Smoke: a form counts the same way.
+        assert_eq!(
+            subtitle_of(ObjectKind::Form, None, Some(1), &[], None, "Form XObject"),
+            "Drawing instructions of a form · 1 operator"
+        );
+    }
+
+    #[test]
+    fn a_content_stream_whose_operators_are_unknown_names_its_page_from_one() {
+        let subtitle = |page: PageIx| {
+            subtitle_of(
+                ObjectKind::ContentStream,
+                Some(page),
+                None,
+                &[],
+                None,
+                "Content stream",
+            )
+        };
+
+        assert_eq!(
+            [subtitle(0), subtitle(2)],
+            ["Page 1’s drawing instructions", "Page 3’s drawing instructions"]
+        );
+        // Smoke: without a page it is named by its kind and keys.
+        assert_eq!(
+            subtitle_of(ObjectKind::ContentStream, None, None, &[], None, "Content stream"),
+            "Content stream · 0 keys"
+        );
+    }
+}

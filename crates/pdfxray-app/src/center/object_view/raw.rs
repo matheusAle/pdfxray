@@ -204,6 +204,10 @@ mod tests {
 
         assert_eq!(shown_range(Some(&object), None, 667), Some(121..246));
         assert_eq!(shown_range(Some(&object), Some(&(130..140)), 667), Some(121..246));
+        // A highlight that starts or ends right on the object's edge is still inside it.
+        assert_eq!(shown_range(Some(&object), Some(&(121..140)), 667), Some(121..246));
+        assert_eq!(shown_range(Some(&object), Some(&(130..246)), 667), Some(121..246));
+        assert_eq!(shown_range(Some(&object), Some(&(120..140)), 667), Some(0..667));
         assert_eq!(shown_range(Some(&object), Some(&(477..495)), 667), Some(0..667));
         assert_eq!(shown_range(None, Some(&(1..2)), 667), None);
         // A range that runs past the file is cut to it.

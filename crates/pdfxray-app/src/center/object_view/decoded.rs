@@ -474,3 +474,43 @@ fn binary(ui: &mut Ui, facts: &ObjectFacts, stream: &crate::object_facts::Stream
 fn put_wrapped(ui: &mut Ui, text: &str) {
     ui.add(Label::new(RichText::new(text).color(tokens::TEXT_2)).wrap());
 }
+
+#[cfg(test)]
+#[allow(clippy::float_cmp)] // Heights are sums of whole row heights: exact by design.
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::components::long_value::Fold;
+
+    fn laid(lines: usize, folded: bool) -> Laid {
+        Laid {
+            id: egui::Id::NULL,
+            value: String::new(),
+            value_x: 0.0,
+            wrapped: Wrapped {
+                lines: (0..lines).map(|n| n..n + 1).collect(),
+                indent: 0.0,
+                fold: folded.then(|| Fold {
+                    more: "194 more values".to_owned(),
+                    closer: "]",
+                    count: "224 numbers".to_owned(),
+                }),
+            },
+        }
+    }
+
+    #[test]
+    fn a_wrapped_line_is_a_row_then_a_wrap_line_per_extra_line_then_the_fold_line() {
+        // Three lines and the fold: the first in a whole row, two wrap lines, the fold line.
+        assert_eq!(
+            laid(3, true).height(),
+            DICT_ROW_H + WRAP_LINE_H * 2.0 + long_value::FOLD_LINE_H
+        );
+        assert_eq!(laid(3, true).height(), 86.0);
+        // Two lines, nothing folded.
+        assert_eq!(laid(2, false).height(), 44.0);
+        // Smoke: one line is one row.
+        assert_eq!(laid(1, false).height(), DICT_ROW_H);
+    }
+}

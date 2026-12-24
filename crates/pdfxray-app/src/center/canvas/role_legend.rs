@@ -455,6 +455,70 @@ mod tests {
     }
 
     #[test]
+    fn artifact_boxes_add_to_the_artifact_sequences() {
+        let rows = rows_of(&[tag(RoleClass::Artifact)], 3);
+
+        let artifact = rows
+            .iter()
+            .find(|row| row.role == TagRole::Class(RoleClass::Artifact))
+            .copied();
+        assert_eq!(
+            artifact,
+            Some(RoleRow {
+                role: TagRole::Class(RoleClass::Artifact),
+                count: 4
+            })
+        );
+        // Smoke: without sequences, the boxes alone.
+        assert_eq!(
+            rows_of(&[tag(RoleClass::Artifact)], 0)
+                .iter()
+                .find(|row| row.role == TagRole::Class(RoleClass::Artifact))
+                .map(|row| row.count),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn a_single_table_cell_is_enough_for_the_table_parts_to_have_rows() {
+        let rows = rows_of(&[part(RoleClass::Table, "TD")], 0);
+
+        let table: Vec<(&str, usize)> = rows
+            .iter()
+            .filter(|row| row.role.class() == RoleClass::Table)
+            .map(|row| (row.role.name(), row.count))
+            .collect();
+        assert_eq!(table, [("Table", 0), ("TR", 0), ("TH", 0), ("TD", 1)]);
+    }
+
+    #[test]
+    fn without_a_document_every_row_counts_nothing() {
+        let mut state = AppState::default();
+
+        let rows = rows(&mut state, 0);
+
+        assert_eq!(
+            rows.iter()
+                .map(|row| (row.role.class(), row.count))
+                .collect::<Vec<_>>(),
+            [
+                (RoleClass::Heading, 0),
+                (RoleClass::Paragraph, 0),
+                (RoleClass::Figure, 0),
+                (RoleClass::Caption, 0),
+                (RoleClass::Table, 0),
+                (RoleClass::List, 0),
+                (RoleClass::Link, 0),
+                (RoleClass::Inline, 0),
+                (RoleClass::Group, 0),
+                (RoleClass::Artifact, 0),
+            ]
+        );
+        // Smoke: every row is dimmed.
+        assert!(rows.iter().all(RoleRow::dimmed));
+    }
+
+    #[test]
     fn other_has_a_row_only_when_the_page_uses_it() {
         assert!(
             rows_of(&[tag(RoleClass::Other)], 0)

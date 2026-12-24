@@ -418,6 +418,153 @@ mod tests {
 
     use super::*;
 
+    use crate::state::{Combine, RailItem};
+
+    /// `fixture` open on the Content entry with operators `ops` of page 1 selected, in order.
+    fn selected_ops(fixture: &str, ops: &[u32]) -> AppState {
+        let op = |ix| NodeId::Op { page: 0, ix };
+        let mut state = super::super::tests::fixture_state(fixture, RailItem::Content, op(ops[0]));
+        state.select_nodes(ops.iter().map(|ix| op(*ix)).collect(), Combine::Replace);
+        state
+    }
+
+    fn element(ix: u32, role: &str, preview: &str, warn: bool) -> Element {
+        Element {
+            id: NodeId::Op { page: 0, ix },
+            role: role.to_owned(),
+            color: tokens::kind_color(&NodeId::Op { page: 0, ix }),
+            preview: preview.to_owned(),
+            warn,
+        }
+    }
+
+    #[test]
+    fn an_untagged_fill_and_two_paragraphs_count_one_problem_and_two_roles() {
+        // untagged-content: op 28 fills a box outside any marked content (its one problem); ops
+        // 11 and 23 show the two tagged paragraphs. No operator has text of its own to preview.
+        let mut state = selected_ops("untagged-content", &[28, 11, 23]);
+        let summary = of(&mut state).unwrap();
+
+        assert_eq!(
+            (summary.chips, summary.elements),
+            (
+                vec![
+                    summary::Fact {
+                        text: "2 roles".to_owned(),
+                        tone: Tone::Neutral,
+                    },
+                    summary::Fact {
+                        text: "page 1".to_owned(),
+                        tone: Tone::Neutral,
+                    },
+                    summary::Fact {
+                        text: "1 problem".to_owned(),
+                        tone: Tone::Warn,
+                    },
+                ],
+                vec![
+                    element(28, "f", "Not tagged and not an artifact", true),
+                    element(11, "Tj", "Tj", false),
+                    element(23, "Tj", "Tj", false),
+                ]
+            )
+        );
+        // Smoke: the two text operators share their role.
+        let counts: Vec<(String, usize)> = summary.roles.into_iter().map(|r| (r.label, r.count)).collect();
+        assert_eq!(counts, [("f".to_owned(), 1), ("Tj".to_owned(), 2)]);
+    }
+
+    #[test]
+    fn artifacts_without_text_or_problems_preview_their_title_plainly() {
+        // artifacts: op 17 fills the layout artifact, ops 4 and 23 show the header and footer.
+        let mut state = selected_ops("artifacts", &[17, 4, 23]);
+        let summary = of(&mut state).unwrap();
+
+        assert_eq!(
+            summary.elements,
+            [
+                element(17, "f", "f", false),
+                element(4, "Tj", "Tj", false),
+                element(23, "Tj", "Tj", false),
+            ]
+        );
+        // Smoke: no problem, no problem chip.
+        let chips: Vec<String> = summary.chips.into_iter().map(|c| c.text).collect();
+        assert_eq!(chips, ["2 roles", "page 1"]);
+    }
+
+    #[test]
+    fn a_selection_of_201_lists_200_enabled_rows_and_says_one_more() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        use super::super::tests::{inspector, one_page, state_with};
+        // 201 fills of one point: ops 1, 3, … 401 of a one-off page.
+        let fills: Vec<NodeId> = (0..201)
+            .map(|n| NodeId::Op {
+                page: 0,
+                ix: 2 * n + 1,
+            })
+            .collect();
+        let mut state = state_with(
+            one_page(&"0 0 1 1 re f ".repeat(201)),
+            RailItem::Content,
+            fills[0].clone(),
+        );
+        state.select_nodes(fills.clone(), Combine::Replace);
+        let harness = inspector(state);
+        let rows: Vec<(String, bool)> = harness
+            .query_all_by_role(egui::Role::Button)
+            .filter_map(|node| {
+                let node = node.accesskit_node();
+                let name = node.label().filter(|name| name.starts_with("Inspect "))?;
+                Some((name, node.is_disabled()))
+            })
+            .collect();
+        let expected: Vec<(String, bool)> = fills[..MAX_ROWS]
+            .iter()
+            .map(|id| (format!("Inspect f {id}"), false))
+            .collect();
+
+        assert_eq!(rows, expected);
+        assert!(
+            harness.query_by_label("and 1 more").is_some(),
+            "the row past the 200th is counted"
+        );
+        // Smoke: the footnote counts every selected node.
+        assert!(harness.query_by_label(&FOOTNOTE.replace('N', "201")).is_some());
+    }
+
+    #[test]
+    fn the_stepped_bar_stays_while_previous_and_next_walk_the_selection() {
+        use egui_kittest::kittest::Queryable;
+
+        // Stepped into the second of three operators.
+        let mut state = selected_ops("untagged-content", &[28, 11, 23]);
+        state.step_into(&NodeId::Op { page: 0, ix: 11 });
+        let mut harness = super::super::tests::inspector(state);
+        let at = |harness: &egui_kittest::Harness<'_, AppState>| {
+            let selection = &harness.state().selection;
+            (selection.primary_index(), selection.stepped_in())
+        };
+        let mut seen = vec![at(&harness)];
+        for name in [PREVIOUS, NEXT, NEXT] {
+            harness.get_by_role_and_label(egui::Role::Button, name).click();
+            harness.run();
+            seen.push(at(&harness));
+        }
+
+        assert_eq!(
+            seen,
+            [(Some(1), true), (Some(0), true), (Some(1), true), (Some(2), true)]
+        );
+        // Smoke: the back button leaves the node for the summary.
+        harness
+            .get_by_role_and_label(egui::Role::Button, &back_label(3))
+            .click();
+        harness.run();
+        assert_eq!(at(&harness), (Some(2), false));
+    }
+
     #[test]
     fn pages_and_counts_read_as_words() {
         assert_eq!(pages_text(&[0]), "page 1");

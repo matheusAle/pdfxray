@@ -102,3 +102,80 @@ pub(super) fn scale_in(ctx: &Context, layer: LayerId, rect: Rect, anchor: Rect, 
 pub(super) fn tooltip_motion_id(widget: Id) -> Id {
     widget.with("pdfxray-tooltip")
 }
+
+#[cfg(test)]
+mod tests {
+    use egui::{Color32, Order, RawInput, Shape, pos2};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    /// The popover's rectangle in the tests: 100 points square.
+    fn popover() -> Rect {
+        Rect::from_min_max(pos2(100.0, 100.0), pos2(200.0, 200.0))
+    }
+
+    /// The transform the shapes of a popover layer get from [`scale_in`] at `progress`, opened
+    /// from `anchor`.
+    fn transform_at(anchor: Rect, progress: f32) -> TSTransform {
+        let ctx = Context::default();
+        let layer = LayerId::new(Order::Foreground, Id::unique("scale-in-test"));
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            ui.ctx()
+                .layer_painter(layer)
+                .rect_filled(popover(), 0.0, Color32::RED);
+            scale_in(ui.ctx(), layer, popover(), anchor, progress);
+        });
+        // No renderer takes the font atlas here.
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .find(|clipped| matches!(&clipped.shape, Shape::Rect(r) if r.fill == Color32::RED))
+            .expect("the popover's shape")
+            .transform_after_tessellation
+    }
+
+    /// `v` in thousandths, rounded.
+    fn thousandths(v: f32) -> f32 {
+        (v * 1000.0).round()
+    }
+
+    /// Where `transform` puts `at`, to a thousandth of a point.
+    fn moved(transform: TSTransform, at: Pos2) -> (f32, f32) {
+        let to = transform * at;
+        (thousandths(to.x) / 1000.0, thousandths(to.y) / 1000.0)
+    }
+
+    #[test]
+    fn a_popover_grows_out_of_the_corner_nearest_its_anchor() {
+        // The anchor is up and to the left of the popover: the nearest point is its top-left
+        // corner, which stays put while the rest is drawn at 0.97 and then 0.985.
+        let anchor = Rect::from_min_max(pos2(0.0, 80.0), pos2(40.0, 100.0));
+
+        let start = transform_at(anchor, 0.0);
+        let half = transform_at(anchor, 0.5);
+
+        assert_eq!(
+            [
+                (
+                    thousandths(start.scaling),
+                    moved(start, pos2(100.0, 100.0)),
+                    moved(start, pos2(200.0, 200.0))
+                ),
+                (
+                    thousandths(half.scaling),
+                    moved(half, pos2(100.0, 100.0)),
+                    moved(half, pos2(200.0, 200.0))
+                ),
+            ],
+            [
+                (970.0, (100.0, 100.0), (197.0, 197.0)),
+                (985.0, (100.0, 100.0), (198.5, 198.5)),
+            ]
+        );
+        // Smoke: an anchor below the middle pins the middle of the bottom edge.
+        let below = transform_at(Rect::from_min_max(pos2(140.0, 240.0), pos2(160.0, 260.0)), 0.0);
+        assert_eq!(moved(below, pos2(150.0, 200.0)), (150.0, 200.0));
+    }
+}

@@ -406,3 +406,26 @@ fn paint_order_on_the_bar_steps_to_the_first_operator_the_selection_paints() {
     settle(&mut harness);
     assert!(!bar(&harness).contains(&"Go to paint order".to_owned()));
 }
+
+#[test]
+fn the_isolation_chip_clears_with_a_square_icon_button() {
+    use pdfxray_app::center::canvas::cards::CLEAR_ISOLATION_LABEL;
+    use pdfxray_app::theme::tokens::CONTROL_H;
+
+    let fixture = "tagged-simple";
+    let mut harness = opened(fixture);
+    harness.state_mut().state.select(heading(fixture));
+    settle(&mut harness);
+    bar_button(&harness, "Isolate").click();
+    settle(&mut harness);
+    wait_for_render(&mut harness);
+
+    let clear = the(&harness, Region::Center, Role::Button, CLEAR_ISOLATION_LABEL).rect();
+
+    // The icon alone: as wide as it is tall, so the title keeps the room.
+    assert_eq!(clear.size(), vec2(CONTROL_H, CONTROL_H));
+    // Smoke: it clears the isolation.
+    the(&harness, Region::Center, Role::Button, CLEAR_ISOLATION_LABEL).click();
+    settle(&mut harness);
+    assert_eq!(harness.state().state.canvas.view.isolation, None);
+}

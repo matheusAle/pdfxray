@@ -677,6 +677,67 @@ mod tests {
     }
 
     #[test]
+    fn a_segment_no_longer_than_epsilon_is_done_as_soon_as_the_path_reaches_it() {
+        // Two badges `f32::EPSILON` apart: the segment between them has no length to draw.
+        let points = [pos2(0.0, 0.0), pos2(f32::EPSILON, 0.0)];
+
+        assert_eq!(reveal(&points, 0.0), [1.0]);
+        // Smoke: a segment one hair longer is drawn as the path goes, so not at all at the start.
+        let longer = [pos2(0.0, 0.0), pos2(f32::EPSILON * 2.0, 0.0)];
+        assert_eq!(reveal(&longer, 0.0), [0.0]);
+    }
+
+    /// The shapes `paint_segment` adds for `shape` drawn `fraction` of the way.
+    fn segment_shapes(shape: &Overlay, fraction: f32) -> Vec<Shape> {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            paint_segment(ui.painter(), shape, fraction);
+        });
+        output.textures_delta.clear();
+        output.shapes.into_iter().map(|clipped| clipped.shape).collect()
+    }
+
+    #[test]
+    fn a_segment_of_the_path_draws_from_its_start_as_far_as_the_path_has_come() {
+        let line = Line::new(2.0, Ink::new([0x5A, 0xA9, 0xFF, 255]));
+        // A solid segment and a dashed one (a backtrack), both 40 long, to the right.
+        let solid = Overlay::Polyline {
+            points: vec![PixelPoint::new(10.0, 20.0), PixelPoint::new(50.0, 20.0)],
+            line,
+        };
+        let dashed = Overlay::Dashed {
+            from: PixelPoint::new(10.0, 20.0),
+            to: PixelPoint::new(50.0, 20.0),
+            line,
+            dash: 4.0,
+            gap: 3.0,
+        };
+
+        // A quarter of the way: the first 10 of each.
+        assert_eq!(
+            segment_shapes(&solid, 0.25),
+            [Shape::line_segment(
+                [pos2(10.0, 20.0), pos2(20.0, 20.0)],
+                stroke(line)
+            )]
+        );
+        assert_eq!(
+            segment_shapes(&dashed, 0.25),
+            Shape::dashed_line(&[pos2(10.0, 20.0), pos2(20.0, 20.0)], stroke(line), 4.0, 3.0)
+        );
+        // Not reached yet: nothing at all.
+        assert_eq!(segment_shapes(&solid, 0.0), []);
+        // Smoke: done, the solid segment is the whole line.
+        assert_eq!(
+            segment_shapes(&solid, 1.0),
+            [Shape::line_segment(
+                [pos2(10.0, 20.0), pos2(50.0, 20.0)],
+                stroke(line)
+            )]
+        );
+    }
+
+    #[test]
     fn the_grid_maps_page_space_onto_the_screen_like_the_page_geometry() {
         let geo = super::super::geometry::fixture_geometry("minimal-one-page", 0, 2.0);
         let clip = UiRect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));

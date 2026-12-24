@@ -737,3 +737,181 @@ fn the_toolbar_does_not_overlap_when_a_view_mode_names_its_button_at_the_narrowe
         "{row:?} past {right}"
     );
 }
+
+#[test]
+fn the_toolbar_keeps_every_name_down_to_the_width_where_its_two_groups_would_close_in() {
+    let mut harness = app();
+    open_fixture(&mut harness, "struct-rich");
+    harness.remove_cursor();
+    let pick_name = pick::label(pdfxray_core::LayerMode::All);
+    let hide_name = pdfxray_app::ViewTool::Hide.label();
+    // The topmost button named `name`: the toolbar's, not the selection's action bar's.
+    let rect = |harness: &App, name: &str| {
+        harness
+            .query_all_by_role(Role::Button)
+            .filter(|node| node.accesskit_node().label().as_deref() == Some(name))
+            .map(|node| node.rect())
+            .min_by(|a, b| a.min.y.total_cmp(&b.min.y))
+            .unwrap_or_else(|| panic!("no button {name}"))
+    };
+    // The Pick menu wears its name in the full toolbar only.
+    let full = |harness: &mut App, width: f32| {
+        harness.set_size(egui::vec2(width, 900.0));
+        harness.run_steps(3);
+        rect(harness, &pick_name).width() > 80.0
+    };
+    assert!(full(&mut harness, 1440.0));
+    assert!(!full(&mut harness, 1000.0));
+    // The narrowest window that shows the full toolbar, to a hundredth of a point.
+    let (mut narrow, mut wide) = (1000.0_f32, 1440.0_f32);
+    while wide - narrow > 0.01 {
+        let mid = f32::midpoint(narrow, wide);
+        if full(&mut harness, mid) {
+            wide = mid;
+        } else {
+            narrow = mid;
+        }
+    }
+    assert!(full(&mut harness, wide));
+
+    // There the left group (Prev to Hide) and the right one (the Pick menu to Zoom in) are the
+    // item spacing apart, plus the two spacings the toolbar keeps in hand.
+    let hide = rect(&harness, hide_name);
+    let pick = rect(&harness, &pick_name);
+    assert!(
+        (pick.min.x - hide.max.x - 6.0).abs() < 0.25,
+        "{hide:?} then {pick:?} at {wide}"
+    );
+    // Smoke: a hundredth of a point narrower, the Pick menu is its icon alone.
+    assert!(!full(&mut harness, narrow));
+}
+
+/// The cursors that say an edge can be dragged.
+const RESIZING: [CursorIcon; 6] = [
+    CursorIcon::ResizeVertical,
+    CursorIcon::ResizeNorth,
+    CursorIcon::ResizeSouth,
+    CursorIcon::ResizeHorizontal,
+    CursorIcon::ResizeEast,
+    CursorIcon::ResizeWest,
+];
+
+#[test]
+fn only_the_side_panels_and_the_open_drawer_offer_a_resize_handle() {
+    use pdfxray_app::theme::tokens::{NAVIGATOR_W, RAIL_W};
+    let mut harness = opened();
+    // The Content entry has its coverage footer; the drawer is open.
+    common::click_rail(&mut harness, "Content");
+    common::click_drawer_tab(&mut harness, "Diagnostics");
+    assert!(common::has_label(&harness, "Page 1 coverage"));
+
+    // Each handle: its name and whether it is an upright edge (a side panel's).
+    let mut handles: Vec<(String, bool)> = harness
+        .query_all_by_role(Role::Splitter)
+        .map(|node| {
+            let rect = node.rect();
+            (
+                node.accesskit_node().label().unwrap_or_default(),
+                rect.height() > rect.width(),
+            )
+        })
+        .collect();
+    handles.sort();
+
+    // The title bar, the status bar, the drawer's panel and the footer are not among them.
+    assert_eq!(
+        handles,
+        [
+            ("Resize drawer".to_owned(), false),
+            ("Resize panel".to_owned(), true),
+            ("Resize panel".to_owned(), true),
+        ]
+    );
+    // On the drawer's top edge the pointer finds the drawer's own handle.
+    let handle = harness
+        .get_by_role_and_label(Role::Splitter, "Resize drawer")
+        .rect();
+    assert_eq!(
+        cursor_over(&mut harness, pos2(handle.center().x, handle.min.y + 1.0)),
+        CursorIcon::ResizeVertical
+    );
+    // Smoke: the navigator's edge does resize.
+    assert!(RESIZING.contains(&cursor_over(&mut harness, pos2(RAIL_W + NAVIGATOR_W, 400.0))));
+}
+
+#[test]
+fn the_inspector_dragged_as_wide_as_it_goes_leaves_the_canvas_its_minimum_width() {
+    use pdfxray_app::theme::tokens::{CANVAS_MIN_W, INSPECTOR_W, NAVIGATOR_W, RAIL_W};
+    let mut harness = opened();
+
+    drag_sideways(&mut harness, pos2(common::WINDOW.x - INSPECTOR_W, 400.0), -1200.0);
+
+    let inspector_left = inspector_title(&harness).min.x;
+    assert!(
+        inspector_left >= RAIL_W + NAVIGATOR_W + CANVAS_MIN_W,
+        "{inspector_left}"
+    );
+    // Smoke: it did grow, well past its default width.
+    assert!(
+        inspector_left < common::WINDOW.x - INSPECTOR_W - 100.0,
+        "{inspector_left}"
+    );
+}
+
+#[test]
+fn dragging_the_empty_title_bar_moves_the_window() {
+    use pdfxray_app::theme::tokens::TITLE_H;
+    let mut harness = opened();
+    // The middle of the bar is empty: the file and its chip are at its left.
+    let at = pos2(common::WINDOW.x / 2.0, TITLE_H / 2.0);
+    let commands = |harness: &App| {
+        harness.output().viewport_output[&egui::ViewportId::ROOT]
+            .commands
+            .clone()
+    };
+    harness.hover_at(at);
+    harness.step();
+
+    harness.drag_at(at);
+    harness.step();
+    harness.hover_at(at + egui::vec2(40.0, 0.0));
+    harness.step();
+
+    if cfg!(target_os = "macos") {
+        assert_eq!(commands(&harness), [egui::ViewportCommand::StartDrag]);
+    } else {
+        // Elsewhere the system's own title bar does it.
+        assert_eq!(commands(&harness), []);
+    }
+    // Smoke: once let go, a pointer that only passes over the bar asks nothing of the window.
+    harness.drop_at(at + egui::vec2(40.0, 0.0));
+    harness.hover_at(at + egui::vec2(80.0, 0.0));
+    harness.step();
+    assert_eq!(commands(&harness), []);
+}
+
+#[test]
+fn a_long_file_name_leaves_the_chip_its_room_up_to_the_bar_s_padding() {
+    // The title bar keeps 14 pt between its content and the window's edge.
+    const BAR_PAD: f32 = 14.0;
+    let dir = std::env::temp_dir().join(format!("pdfxray-chip-room-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let name = format!("{}.pdf", "a-long-name-for-the-chip-".repeat(10));
+    let path = dir.join(&name);
+    std::fs::copy(fixture_path("minimal-one-page"), &path).unwrap();
+    let mut harness = app();
+
+    open_path(&mut harness, path);
+
+    let chip = the(
+        &harness,
+        Region::Chrome,
+        Role::Button,
+        &common::title_chip(&harness),
+    )
+    .rect();
+    assert!(chip.max.x <= common::WINDOW.x - BAR_PAD, "{chip:?}");
+    // Smoke: the name took the room up to the chip.
+    assert!(chip.max.x > common::WINDOW.x - BAR_PAD - 20.0, "{chip:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}

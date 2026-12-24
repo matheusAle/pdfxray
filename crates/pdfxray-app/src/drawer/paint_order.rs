@@ -720,6 +720,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::drawer::tests::bounds;
     use crate::test_support::install_two_overlapping_pages;
 
     #[test]
@@ -753,5 +754,436 @@ mod tests {
                 "{tick:?} -> {at:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_summary_of_exactly_28_characters_is_kept_whole() {
+        // Operator 3 of the first page of `images`, made a `Do` of a name that brings the line
+        // to 28 characters: `#3 Do ` and 22 more.
+        let doc = crate::test_support::fixture("images");
+        let captured = doc.captured(0).unwrap();
+        let mut op = captured.ops[3].clone();
+        op.operator = "Do".to_owned();
+        op.first_item = None;
+        op.operands = vec!["/ImageWithALongName123".to_owned()];
+
+        assert_eq!(summary(captured, &op), "#3 Do /ImageWithALongName123");
+        assert_eq!(summary(captured, &op).chars().count(), 28);
+        // Smoke: one character more and it is cut to 27 and a `…`.
+        op.operands = vec!["/ImageWithALongName1234".to_owned()];
+        assert_eq!(summary(captured, &op), "#3 Do /ImageWithALongName12…");
+    }
+
+    #[test]
+    fn a_document_of_the_most_marked_operators_has_no_marks() {
+        // The two pages run 10 operators; the track is asked as if the last were MAX_MARKED.
+        let mut state = AppState::default();
+        install_two_overlapping_pages(&mut state);
+        state.set_stepper(true);
+
+        assert_eq!(ticks(&mut state, Side::A, MAX_MARKED), []);
+        // Smoke: one fewer and the marks are there.
+        assert_eq!(ticks(&mut state, Side::A, MAX_MARKED - 1).len(), 10);
+    }
+
+    /// What `draw` paints in a frame `width` wide at the origin, every tooltip shown, the
+    /// keyboard focus on the widget whose id `draw` returns (if any): the shapes and the
+    /// accessible nodes of the last of four frames.
+    fn drawn(
+        state: &mut AppState,
+        width: f32,
+        draw: impl FnMut(&mut Ui, &mut AppState) -> Option<egui::Id>,
+    ) -> (Vec<egui::Shape>, Vec<egui::accesskit::Node>) {
+        drawn_in(state, vec2(width, 300.0), draw)
+    }
+
+    /// [`drawn`] in a frame of `size`.
+    fn drawn_in(
+        state: &mut AppState,
+        size: egui::Vec2,
+        mut draw: impl FnMut(&mut Ui, &mut AppState) -> Option<egui::Id>,
+    ) -> (Vec<egui::Shape>, Vec<egui::accesskit::Node>) {
+        let ctx = crate::drawer::tests::context();
+        ctx.memory_mut(|memory| memory.set_everything_is_visible(true));
+        let mut last = (Vec::new(), Vec::new());
+        for _ in 0..4 {
+            let (shapes, nodes, focus) =
+                crate::drawer::tests::frame(&ctx, size, Vec::new(), |ui| draw(ui, state));
+            if let Some(id) = focus {
+                ctx.memory_mut(|memory| memory.request_focus(id));
+            }
+            last = (shapes, nodes);
+        }
+        last
+    }
+
+    /// The node named `name`: its role, whether it is disabled, and its bounds.
+    fn node<'a>(nodes: &'a [egui::accesskit::Node], name: &str) -> &'a egui::accesskit::Node {
+        let found: Vec<_> = nodes.iter().filter(|node| node.label() == Some(name)).collect();
+        assert_eq!(found.len(), 1, "one node named {name}");
+        found[0]
+    }
+
+    /// What the texts among `shapes` say.
+    fn texts(shapes: &[egui::Shape]) -> Vec<String> {
+        crate::drawer::tests::texts(shapes)
+            .into_iter()
+            .map(|(text, ..)| text)
+            .collect()
+    }
+
+    #[test]
+    fn the_pause_button_is_two_bars_either_side_of_its_centre_and_its_ring_stands_off_it() {
+        // The button, playing, with the keyboard focus on it.
+        let mut state = AppState::default();
+
+        let (shapes, nodes) = drawn(&mut state, 200.0, |ui, _| Some(play_button(ui, true).id));
+
+        let button = node(&nodes, PAUSE_LABEL);
+        assert_eq!(
+            (button.role(), button.is_disabled()),
+            (egui::accesskit::Role::Button, false)
+        );
+        let at = bounds(button);
+        let c = at.center();
+        let mut bars: Vec<Rect> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(rect) if rect.fill == tokens::ACCENT => Some(rect.rect),
+                _ => None,
+            })
+            .collect();
+        // The order they are painted in shows nowhere.
+        bars.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+        assert_eq!(
+            bars,
+            [-3.5, 3.5].map(|dx| Rect::from_center_size(pos2(c.x + dx, c.y), vec2(3.0, 11.0)))
+        );
+        // The ring: 3 off the button and RING_GAP more, its corners as round.
+        let rings: Vec<(Rect, egui::CornerRadius)> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(rect)
+                    if rect.stroke.color == tokens::ACCENT && rect.fill == egui::Color32::TRANSPARENT =>
+                {
+                    Some((rect.rect, rect.corner_radius))
+                }
+                _ => None,
+            })
+            .collect();
+        let (ring, radius) = focus::ring_rect(at.expand(3.0), PLAY_SIZE / 2.0 + 3.0);
+        assert_eq!(rings, [(ring, egui::CornerRadius::from(radius))]);
+        // Smoke: paused, it is the Play button, a triangle and no bars.
+        let (shapes, nodes) = drawn(&mut state, 200.0, |ui, _| {
+            let _ = play_button(ui, false);
+            None
+        });
+        assert!(!node(&nodes, PLAY_LABEL).is_disabled());
+        assert!(
+            !shapes
+                .iter()
+                .any(|shape| matches!(shape, egui::Shape::Rect(rect) if rect.fill == tokens::ACCENT)),
+            "{shapes:?}"
+        );
+    }
+
+    #[test]
+    fn a_card_is_an_enabled_button_selected_while_it_is_the_step() {
+        let card = Card {
+            ix: 7,
+            operator: "Do".to_owned(),
+            note: "Draws the image /Im1".to_owned(),
+        };
+        let mut state = AppState::default();
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(120.0, CARD_H));
+
+        let (_, nodes) = drawn(&mut state, 200.0, |ui, _| {
+            let _ = card_ui(ui, rect, &card, true, false);
+            None
+        });
+
+        let found = node(&nodes, &card_label(7, "Do"));
+        assert_eq!(
+            (found.role(), found.is_disabled(), found.toggled()),
+            (
+                egui::accesskit::Role::Button,
+                false,
+                Some(egui::accesskit::Toggled::True)
+            )
+        );
+        // Smoke: a card that is not the step is not selected.
+        let (_, nodes) = drawn(&mut state, 200.0, |ui, _| {
+            let _ = card_ui(ui, rect, &card, false, true);
+            None
+        });
+        assert_eq!(
+            node(&nodes, &card_label(7, "Do")).toggled(),
+            Some(egui::accesskit::Toggled::False)
+        );
+    }
+
+    #[test]
+    fn at_the_first_operator_of_a_later_page_the_edge_buttons_say_where_they_go() {
+        // Two pages of 4 and 6 operators; the stepper is on the first operator of page 2
+        // (position 4): Page start goes back to page 1, Page end stays on page 2.
+        let mut state = AppState::default();
+        install_two_overlapping_pages(&mut state);
+        state.set_stepper(true);
+        state.step_to_index(4);
+
+        let (shapes, nodes) = drawn(&mut state, 1400.0, |ui, state| {
+            let _ = controls(ui, state, true, &mut None);
+            None
+        });
+
+        let tips: Vec<String> = texts(&shapes)
+            .into_iter()
+            .filter(|text| text.starts_with("Page "))
+            .collect();
+        assert_eq!(tips, [page_edge_hint(false, true), page_edge_hint(true, false)]);
+        assert_eq!(tips, ["Page start (previous page)", "Page end"]);
+        let enabled = |nodes: &[egui::accesskit::Node]| {
+            [PAGE_START_LABEL, PREVIOUS_LABEL, NEXT_LABEL, PAGE_END_LABEL]
+                .map(|name| !node(nodes, name).is_disabled())
+        };
+        assert_eq!(enabled(&nodes), [true, true, true, true]);
+        // Smoke: on the very first operator there is nothing before it.
+        state.step_to_index(0);
+        let (shapes, nodes) = drawn(&mut state, 1400.0, |ui, state| {
+            let _ = controls(ui, state, true, &mut None);
+            None
+        });
+        assert_eq!(enabled(&nodes), [false, false, true, true]);
+        assert!(
+            texts(&shapes).contains(&"Page end".to_owned()),
+            "{:?}",
+            texts(&shapes)
+        );
+    }
+
+    /// How the stepper's row lays out `width` wide: which labels the switches show (`None` when
+    /// they went to a row of their own), where the row's content left of them ends, and where
+    /// the leftmost of them (the *Moves* switch in a comparison) starts.
+    fn switch_row(state: &mut AppState, width: f32) -> (Option<Labels>, f32, f32) {
+        let comparing = state.in_diff();
+        let mut room = 0.0;
+        let mut fit = false;
+        let (shapes, nodes) = drawn(state, width, |ui, state| {
+            room = position_room(ui, state.op_total(), page_count_of(state, Side::A));
+            fit = controls(ui, state, !comparing, &mut None);
+            None
+        });
+        let shown = texts(&shapes);
+        let labels = fit.then(|| {
+            if shown.iter().any(|text| text == FOLLOW_LABEL) {
+                Labels::Full
+            } else {
+                Labels::Short
+            }
+        });
+        let ends = if comparing {
+            // The buttons, the space between items and the 10 points after them.
+            bounds(node(&nodes, PAGE_END_LABEL)).max.x + 6.0 + 10.0
+        } else {
+            // The position keeps the room of the widest one.
+            let count = nodes
+                .iter()
+                .find(|node| {
+                    node.value()
+                        .is_some_and(|v| v.contains(" / ") && v.ends_with(" ops"))
+                })
+                .unwrap();
+            bounds(count).min.x + room
+        };
+        let leftmost = nodes
+            .iter()
+            .filter(|node| {
+                node.role() == egui::accesskit::Role::Switch
+                    || ["A", "Both", "B"].contains(&node.label().unwrap_or_default())
+            })
+            .map(|node| bounds(node).min.x)
+            .fold(f32::INFINITY, f32::min);
+        (labels, ends, leftmost)
+    }
+
+    /// Every width from `from` to `to` where the switches share the row but come within 12
+    /// points of what is left of them; and which labels were seen.
+    fn crowded(state: &mut AppState, widths: std::ops::Range<u16>) -> (Vec<(u16, f32)>, Vec<Option<Labels>>) {
+        let mut crowded = Vec::new();
+        let mut seen = Vec::new();
+        for width in widths {
+            let (labels, ends, leftmost) = switch_row(state, f32::from(width));
+            if labels.is_some() && leftmost - ends < 12.0 {
+                crowded.push((width, leftmost - ends));
+            }
+            if !seen.contains(&labels) {
+                seen.push(labels);
+            }
+        }
+        (crowded, seen)
+    }
+
+    #[test]
+    fn the_switches_share_the_row_only_with_12_points_to_spare_after_the_position() {
+        // Two pages of 4 and 6 operators, the stepper on. From too narrow for the switches to
+        // roomy enough for their full names, a point at a time.
+        let mut state = AppState::default();
+        install_two_overlapping_pages(&mut state);
+        state.set_stepper(true);
+
+        let (crowded, seen) = crowded(&mut state, 400..1000);
+
+        assert_eq!(crowded, []);
+        // Smoke: the sweep went through every arrangement, narrowest first.
+        assert_eq!(seen, [None, Some(Labels::Short), Some(Labels::Full)]);
+    }
+
+    #[test]
+    fn in_a_comparison_the_moves_switch_keeps_the_same_room_after_the_buttons() {
+        // The two pages compared with themselves: the row has no position, and the Moves switch
+        // left of the others.
+        let mut state = AppState::default();
+        install_two_overlapping_pages(&mut state);
+        let b = pdfxray_core::Document::from_bytes(
+            "b.pdf",
+            pdfxray_fixtures::paint_pages::two_overlapping_pages().unwrap(),
+        )
+        .unwrap();
+        state.install_b(b, std::path::Path::new("b.pdf"), std::time::Duration::ZERO);
+        state.set_stepper(true);
+        assert!(state.in_diff());
+
+        let (crowded, seen) = crowded(&mut state, 300..900);
+
+        assert_eq!(crowded, []);
+        // Smoke: as alone, every arrangement was seen.
+        assert_eq!(seen, [None, Some(Labels::Short), Some(Labels::Full)]);
+    }
+
+    #[test]
+    fn the_full_names_are_used_when_they_fill_the_room_exactly() {
+        // Two pages of 4 and 6 operators, the stepper on. The row is made exactly as wide as
+        // the position's end, the 12 points and the full switches' width.
+        let mut state = AppState::default();
+        install_two_overlapping_pages(&mut state);
+        state.set_stepper(true);
+        let (_, ends, _) = switch_row(&mut state, 1400.0);
+        let mut full = 0.0;
+        let _ = drawn(&mut state, 1400.0, |ui, state| {
+            full = switches_width(ui, state, Labels::Full);
+            None
+        });
+
+        let (labels, ..) = switch_row(&mut state, ends + 12.0 + full);
+
+        assert_eq!(labels, Some(Labels::Full));
+        // Smoke: a point less and they are short.
+        let (labels, ..) = switch_row(&mut state, ends + 12.0 + full - 1.0);
+        assert_eq!(labels, Some(Labels::Short));
+    }
+
+    /// `two_overlapping_pages` open and compared with `b`, the stepper on.
+    fn comparing(b: pdfxray_core::Document) -> AppState {
+        let mut state = AppState::default();
+        install_two_overlapping_pages(&mut state);
+        state.install_b(b, std::path::Path::new("b.pdf"), std::time::Duration::ZERO);
+        state.set_stepper(true);
+        state
+    }
+
+    fn two_pages() -> pdfxray_core::Document {
+        pdfxray_core::Document::from_bytes(
+            "b.pdf",
+            pdfxray_fixtures::paint_pages::two_overlapping_pages().unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_cards_are_of_the_lead_side_while_the_selected_side_has_no_step() {
+        // B is `encrypted-stub`, which the engine cannot read: it has no operators, so no step.
+        // A page of B is selected.
+        let mut state = comparing(crate::test_support::fixture("encrypted-stub"));
+        state.select_in(Side::B, pdfxray_core::NodeId::Page(0));
+
+        assert_eq!(
+            (state.selection.side(), state.step_of(Side::B), card_side(&state)),
+            (Side::B, None, Side::A)
+        );
+        // Smoke: a B with operators of its own has the cards once its page is selected.
+        let mut state = comparing(two_pages());
+        state.select_in(Side::B, pdfxray_core::NodeId::Page(0));
+        assert_eq!(card_side(&state), Side::B);
+    }
+
+    /// The names of the cards `ui` shows for `state` in a frame of `size`, and the top of the
+    /// first.
+    fn cards_shown(state: &mut AppState, size: egui::Vec2) -> (Vec<String>, Option<f32>) {
+        let (_, nodes) = drawn_in(state, size, |ui, state| {
+            super::ui(ui, state);
+            None
+        });
+        let cards: Vec<&egui::accesskit::Node> = nodes
+            .iter()
+            .filter(|node| node.label().is_some_and(|name| name.starts_with("op #")))
+            .collect();
+        let top = cards.first().map(|card| bounds(card).min.y);
+        (
+            cards
+                .iter()
+                .filter_map(|card| card.label().map(str::to_owned))
+                .collect(),
+            top,
+        )
+    }
+
+    #[test]
+    fn a_comparison_shows_the_cards_in_a_drawer_just_tall_enough_for_them() {
+        // The two pages compared with themselves, at the first operator: two tracks, then the
+        // cards when CARD_H is left under them.
+        let mut state = comparing(two_pages());
+        let (names, top) = cards_shown(&mut state, vec2(900.0, 600.0));
+        let top = top.unwrap();
+
+        let (exactly, _) = cards_shown(&mut state, vec2(900.0, top + CARD_H));
+
+        assert_eq!(exactly, names);
+        // Page 1's four operators, the step among them.
+        assert_eq!(names.len(), 4, "{names:?}");
+        // Smoke: a point shorter and they wait.
+        let (short, _) = cards_shown(&mut state, vec2(900.0, top + CARD_H - 1.0));
+        assert_eq!(short, Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_room_of_the_position_is_the_width_of_the_widest_one() {
+        // A document of 120 operators over 9 pages: its widest position is the last count on
+        // page 9 (one digit), drawn after a gap of the row's spacing.
+        let ctx = crate::drawer::tests::context();
+        let measured = |pages: PageIx| {
+            let (.., widths) = crate::drawer::tests::frame(&ctx, vec2(900.0, 100.0), Vec::new(), |ui| {
+                ui.horizontal(|ui| {
+                    let from = ui.cursor().min.x;
+                    position(ui, 120, 120, OpPosition::new(pages - 1, 120));
+                    (ui.cursor().min.x - from, position_room(ui, 120, pages))
+                })
+                .inner
+            });
+            widths
+        };
+
+        let (used, room) = measured(9);
+
+        assert!(
+            (room - used).abs() < 0.01,
+            "room {room}, the widest position takes {used}"
+        );
+        // Smoke: a tenth page adds a digit to the widest position, and to its room.
+        let (used_ten, room_ten) = measured(10);
+        assert!(
+            (room_ten - used_ten).abs() < 0.01,
+            "room {room_ten} vs {used_ten}"
+        );
+        assert!(room_ten > room, "{room_ten} vs {room}");
     }
 }

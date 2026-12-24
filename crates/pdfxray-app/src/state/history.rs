@@ -138,4 +138,31 @@ mod tests {
         history.visit(&obj(9));
         assert_eq!(history.back(), Some(obj(1)));
     }
+
+    #[test]
+    fn clearing_forgets_every_object_and_leaves_nowhere_to_go() {
+        let mut history = ObjectHistory::default();
+        for n in [1, 2] {
+            history.visit(&obj(n));
+        }
+
+        history.clear();
+
+        assert_eq!(
+            (
+                history.visited(),
+                history.current(),
+                history.can_go_back(),
+                history.can_go_forward()
+            ),
+            (&[][..], None, false, false)
+        );
+        assert_eq!(history.back(), None);
+        // Smoke: the next visit starts the history again.
+        history.visit(&obj(3));
+        assert_eq!(
+            (history.visited(), history.current()),
+            (&[obj(3)][..], Some(&obj(3)))
+        );
+    }
 }

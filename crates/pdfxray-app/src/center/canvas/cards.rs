@@ -596,3 +596,120 @@ fn stepper(ui: &mut Ui, state: &mut AppState) {
         state.step_next(forward);
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::float_cmp)]
+mod tests {
+    use egui::{Pos2, Shape};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    fn context() -> Context {
+        let ctx = Context::default();
+        crate::theme::install(&ctx);
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .textures_delta
+            .clear();
+        ctx
+    }
+
+    #[test]
+    fn the_column_fits_while_the_gap_right_of_the_pages_is_as_wide_as_it_and_its_margins() {
+        let canvas = Rect::from_min_max(pos2(0.0, 0.0), pos2(1000.0, 800.0));
+        let page_to = |right: f32| [Rect::from_min_max(pos2(0.0, 0.0), pos2(right, 800.0))];
+        // COLUMN_W + MARGIN + GAP is 198: a page up to x 802 leaves exactly that.
+        let exactly = 1000.0 - (COLUMN_W + MARGIN + GAP);
+
+        assert_eq!(exactly, 802.0);
+        assert_eq!(
+            [exactly, exactly + 1.0].map(|right| column_fits(canvas, &page_to(right), COLUMN_W)),
+            [true, false]
+        );
+        // Smoke: a page out of view leaves the whole canvas.
+        let off = [Rect::from_min_max(pos2(0.0, 900.0), pos2(990.0, 1000.0))];
+        assert!(column_fits(canvas, &off, COLUMN_W));
+    }
+
+    #[test]
+    fn a_full_card_may_take_the_height_under_the_cards_above_down_to_the_margin() {
+        let ctx = context();
+        let tall = Rect::from_min_max(pos2(0.0, 0.0), pos2(300.0, 500.0));
+        let short = Rect::from_min_max(pos2(0.0, 0.0), pos2(300.0, 50.0));
+
+        // The first card starts MARGIN under the top and stops MARGIN above the bottom.
+        assert_eq!(Column::new(&ctx, tall, false).room(), 500.0 - MARGIN * 2.0);
+        // Smoke: a canvas too short still gives a card its least height.
+        assert_eq!(Column::new(&ctx, short, false).room(), MIN_CARD_H);
+    }
+
+    #[test]
+    fn a_card_that_is_a_chip_shows_as_one_from_its_first_frame() {
+        let ctx = context();
+        let canvas = Rect::from_min_max(pos2(0.0, 0.0), pos2(600.0, 400.0));
+        // The pointer is nowhere: nothing opens the chip.
+        let drawn = |card: Card<'static>| {
+            let mut drawn = false;
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                Column::new(ui.ctx(), canvas, false).card(&card, |_| drawn = true);
+            })
+            .textures_delta
+            .clear();
+            drawn
+        };
+
+        assert!(!drawn(Card::new("Chip").always_chip()));
+        // Smoke: a card that is not a chip shows its content.
+        assert!(drawn(Card::new("Full")));
+    }
+
+    /// The width `swatch` takes and the cells it fills, for `entry`.
+    fn swatch_of(entry: &LegendEntry) -> (f32, Vec<Rect>) {
+        let ctx = context();
+        let mut width = 0.0;
+        let mut origin = Pos2::ZERO;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.vertical(|ui| {
+                origin = ui.cursor().min;
+                swatch(ui, entry);
+                width = ui.min_rect().width();
+            });
+        });
+        output.textures_delta.clear();
+        let colors: Vec<Color32> = entry
+            .colors
+            .iter()
+            .map(|[r, g, b, a]| Color32::from_rgba_unmultiplied(*r, *g, *b, *a))
+            .collect();
+        let cells = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Rect(rect) if colors.contains(&rect.fill) => {
+                    Some(rect.rect.translate(-origin.to_vec2()))
+                }
+                _ => None,
+            })
+            .collect();
+        (width, cells)
+    }
+
+    #[test]
+    fn a_lone_colour_is_a_square_and_a_palette_a_strip_of_narrower_cells() {
+        let lone = LegendEntry {
+            label: "Lone",
+            colors: vec![[200, 10, 10, 255]],
+        };
+        let palette = LegendEntry {
+            label: "Palette",
+            colors: vec![[10, 200, 10, 255], [10, 10, 200, 255], [200, 200, 10, 255]],
+        };
+        let cell = |x: f32, width: f32| Rect::from_min_size(pos2(x, 0.0), vec2(width, 12.0));
+
+        assert_eq!(swatch_of(&lone), (12.0, vec![cell(0.0, 12.0)]));
+        assert_eq!(
+            swatch_of(&palette),
+            (24.0, vec![cell(0.0, 8.0), cell(8.0, 8.0), cell(16.0, 8.0)])
+        );
+    }
+}

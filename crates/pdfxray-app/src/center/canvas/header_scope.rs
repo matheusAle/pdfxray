@@ -448,4 +448,166 @@ mod tests {
         assert_eq!(Away::of(header, before), Away::Left);
         assert_eq!(Away::of(below, header), Away::Up);
     }
+
+    #[test]
+    fn a_header_centred_on_a_band_edge_leads_away_across_that_edge() {
+        // The header's centre is (5, 5); each band has an edge exactly through it.
+        let header = UiRect::from_min_size(pos2(0.0, 0.0), vec2(10.0, 10.0));
+        let starting_at_the_centre = UiRect::from_min_max(pos2(20.0, 5.0), pos2(30.0, 15.0));
+        let ending_at_the_centre = UiRect::from_min_max(pos2(20.0, -5.0), pos2(30.0, 5.0));
+        let left_of_the_centre = UiRect::from_min_max(pos2(-5.0, 0.0), pos2(5.0, 10.0));
+
+        assert_eq!(
+            [starting_at_the_centre, ending_at_the_centre, left_of_the_centre]
+                .map(|band| Away::of(header, band)),
+            [Away::Down, Away::Up, Away::Left]
+        );
+        // Smoke: a band that straddles the centre both ways leads right.
+        let straddling = UiRect::from_min_max(pos2(4.0, 0.0), pos2(30.0, 10.0));
+        assert_eq!(Away::of(header, straddling), Away::Right);
+    }
+
+    /// minimal-one-page at 1:1, its image at (100, 50): page (x, y) is screen (100 + x, 150 − y).
+    fn geo() -> PageGeometry {
+        super::super::geometry::fixture_geometry("minimal-one-page", 0, 1.0)
+    }
+
+    const INK: Color32 = Color32::from_rgb(10, 20, 30);
+
+    #[test]
+    fn chevrons_of_a_band_down_or_up_stay_inside_it_and_sit_6_points_into_each_row() {
+        let geo = geo();
+        // Two rows of cells at page x 40..80: screen x 140..180, rows from y 90 and 100.
+        let rows = vec![
+            Rect::new(40.0, 50.0, 80.0, 60.0),
+            Rect::new(40.0, 40.0, 80.0, 50.0),
+        ];
+        let band = UiRect::from_min_max(pos2(140.0, 90.0), pos2(180.0, 110.0));
+        // Headers above the band, left of it (centre x 105) and right of it (centre x 295).
+        let left = Echo {
+            header: Rect::new(0.0, 80.0, 10.0, 100.0),
+            down: rows.clone(),
+            right: Vec::new(),
+        };
+        let right = Echo {
+            header: Rect::new(190.0, 80.0, 200.0, 100.0),
+            ..left.clone()
+        };
+        // A header below the band (screen y 140..150): it leads up, each chevron above its row's top.
+        let below = Echo {
+            header: Rect::new(0.0, 0.0, 10.0, 10.0),
+            ..left.clone()
+        };
+
+        // The chevron's x is the header's centre, kept CHEVRON points inside the band.
+        assert_eq!(
+            echo_shapes(&geo, &left, INK),
+            [
+                gradient(band, Away::Down, INK),
+                chevron(pos2(144.0, 96.0), Away::Down, INK),
+                chevron(pos2(144.0, 106.0), Away::Down, INK),
+            ]
+        );
+        assert_eq!(
+            echo_shapes(&geo, &right, INK),
+            [
+                gradient(band, Away::Down, INK),
+                chevron(pos2(176.0, 96.0), Away::Down, INK),
+                chevron(pos2(176.0, 106.0), Away::Down, INK),
+            ]
+        );
+        assert_eq!(
+            echo_shapes(&geo, &below, INK),
+            [
+                gradient(band, Away::Up, INK),
+                chevron(pos2(144.0, 84.0), Away::Up, INK),
+                chevron(pos2(144.0, 94.0), Away::Up, INK),
+            ]
+        );
+    }
+
+    #[test]
+    fn chevrons_of_a_band_beside_its_header_stay_inside_it_and_sit_6_points_into_each_column() {
+        let geo = geo();
+        // One column of cells at screen x 140..180, y 90..130.
+        let cells = vec![Rect::new(40.0, 20.0, 80.0, 60.0)];
+        let band = UiRect::from_min_max(pos2(140.0, 90.0), pos2(180.0, 130.0));
+        // Headers left of the band, their centres 2 points under its top and 2 above its bottom.
+        let near_top = Echo {
+            header: Rect::new(0.0, 53.0, 10.0, 63.0),
+            down: Vec::new(),
+            right: cells.clone(),
+        };
+        let near_bottom = Echo {
+            header: Rect::new(0.0, 17.0, 10.0, 27.0),
+            ..near_top.clone()
+        };
+        // A header right of the band (centre x 295): the band leads left.
+        let after = Echo {
+            header: Rect::new(190.0, 53.0, 200.0, 63.0),
+            ..near_top.clone()
+        };
+
+        assert_eq!(
+            echo_shapes(&geo, &near_top, INK),
+            [
+                gradient(band, Away::Right, INK),
+                chevron(pos2(146.0, 94.0), Away::Right, INK),
+            ]
+        );
+        assert_eq!(
+            echo_shapes(&geo, &near_bottom, INK),
+            [
+                gradient(band, Away::Right, INK),
+                chevron(pos2(146.0, 126.0), Away::Right, INK),
+            ]
+        );
+        assert_eq!(
+            echo_shapes(&geo, &after, INK),
+            [
+                gradient(band, Away::Left, INK),
+                chevron(pos2(134.0, 94.0), Away::Left, INK),
+            ]
+        );
+    }
+
+    #[test]
+    fn rows_a_point_apart_each_get_a_chevron_and_closer_ones_share_one() {
+        let geo = geo();
+        // Cells whose tops are on screen y 90 and 91, and a third at 91.5.
+        let echo = Echo {
+            header: Rect::new(0.0, 80.0, 10.0, 100.0),
+            down: vec![
+                Rect::new(40.0, 40.0, 80.0, 60.0),
+                Rect::new(40.0, 40.0, 80.0, 59.0),
+            ],
+            right: Vec::new(),
+        };
+        let closer = Echo {
+            down: vec![
+                Rect::new(40.0, 40.0, 80.0, 59.0),
+                Rect::new(40.0, 40.0, 80.0, 58.5),
+            ],
+            ..echo.clone()
+        };
+
+        let band = UiRect::from_min_max(pos2(140.0, 90.0), pos2(180.0, 110.0));
+        assert_eq!(
+            echo_shapes(&geo, &echo, INK),
+            [
+                gradient(band, Away::Down, INK),
+                chevron(pos2(144.0, 96.0), Away::Down, INK),
+                chevron(pos2(144.0, 97.0), Away::Down, INK),
+            ]
+        );
+        // Smoke: half a point apart, one.
+        let band = UiRect::from_min_max(pos2(140.0, 91.0), pos2(180.0, 110.0));
+        assert_eq!(
+            echo_shapes(&geo, &closer, INK),
+            [
+                gradient(band, Away::Down, INK),
+                chevron(pos2(144.0, 97.0), Away::Down, INK),
+            ]
+        );
+    }
 }

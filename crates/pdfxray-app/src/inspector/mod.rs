@@ -236,3 +236,189 @@ fn body(
             .hline(output.inner_rect.x_range(), top, Stroke::new(1.0, tokens::BORDER));
     }
 }
+
+#[cfg(test)]
+// The geometry compared is exact by design: whole points, laid out by the same f32 arithmetic.
+#[allow(clippy::float_cmp)]
+mod tests {
+    //! Helpers the sections' own tests share: a one-off page, the inspector drawn for a state, and
+    //! what a frame painted.
+
+    use std::path::Path;
+    use std::time::Duration;
+
+    use egui::{Color32, Role, Shape, vec2};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use pdfxray_core::{Document, NodeId};
+    use pdfxray_fixtures::{PdfVersion, PdfWriter, Trailer};
+
+    use crate::state::{AppState, RailItem};
+    use crate::theme::tokens;
+
+    /// A 100 × 100 page whose content is `content`, with Helvetica as `/F1`.
+    pub(super) fn one_page(content: &str) -> Document {
+        let mut w = PdfWriter::new(PdfVersion::V1_7);
+        w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        w.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        w.object(
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        );
+        w.stream(4, "", content.as_bytes());
+        w.object(5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+        w.finish_table(&Trailer::new(1)).unwrap();
+        Document::from_bytes("one-off.pdf", w.into_output().unwrap().bytes).unwrap()
+    }
+
+    /// `doc` open in a fresh state, on `rail`, with `node` selected.
+    pub(super) fn state_with(doc: Document, rail: RailItem, node: NodeId) -> AppState {
+        let mut state = AppState::default();
+        state.install(doc, Path::new("one-off.pdf"), Duration::ZERO, false);
+        state.set_rail(rail);
+        state.select(node);
+        state
+    }
+
+    /// The generated fixture `name` open in a fresh state, on `rail`, with `node` selected.
+    pub(super) fn fixture_state(name: &str, rail: RailItem, node: NodeId) -> AppState {
+        state_with(crate::test_support::fixture(name), rail, node)
+    }
+
+    /// The inspector of `state`, as wide as the app's and tall enough to show every section,
+    /// after its first frames.
+    pub(super) fn inspector(state: AppState) -> Harness<'static, AppState> {
+        let mut harness = Harness::builder()
+            .with_size(vec2(tokens::INSPECTOR_W, 2400.0))
+            .with_context_setup(crate::theme::install)
+            .build_ui_state(|ui, state: &mut AppState| super::ui(ui, state), state);
+        harness.run();
+        harness
+    }
+
+    /// Every text the last frame painted, with its colour, in paint order.
+    pub(super) fn painted_texts<S>(harness: &Harness<'_, S>) -> Vec<(String, Color32)> {
+        fn walk(shape: &Shape, out: &mut Vec<(String, Color32)>) {
+            match shape {
+                Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, out)),
+                Shape::Text(text) => {
+                    let colour = text.override_text_color.unwrap_or_else(|| {
+                        text.galley
+                            .job
+                            .sections
+                            .first()
+                            .map_or(text.fallback_color, |section| section.format.color)
+                    });
+                    out.push((text.galley.text().to_owned(), colour));
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &harness.output().shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    /// The colour the last frame painted `text` in; it must be painted once.
+    pub(super) fn colour_of<S>(harness: &Harness<'_, S>, text: &str) -> Color32 {
+        let found: Vec<Color32> = painted_texts(harness)
+            .into_iter()
+            .filter(|(painted, _)| painted == text)
+            .map(|(_, colour)| colour)
+            .collect();
+        assert_eq!(found.len(), 1, "`{text}` is painted once: {found:?}");
+        found[0]
+    }
+
+    /// The role and name of every row (a property row, a link) and button the inspector shows,
+    /// in order.
+    pub(super) fn widgets<S>(harness: &Harness<'_, S>) -> Vec<(Role, String)> {
+        harness
+            .query_all_by(|node| matches!(node.role(), Role::Button | Role::Link | Role::ListItem))
+            .filter_map(|node| {
+                let node = node.accesskit_node();
+                Some((node.role(), node.label()?))
+            })
+            .collect()
+    }
+
+    /// The rows and buttons between the section header `from` and the one named `to`.
+    pub(super) fn section<S>(harness: &Harness<'_, S>, from: &str, to: &str) -> Vec<(Role, String)> {
+        let all = widgets(harness);
+        let header = |name: &str| (Role::Button, name.to_owned());
+        let start = all
+            .iter()
+            .position(|w| *w == header(from))
+            .unwrap_or_else(|| panic!("no section `{from}` in {all:?}"));
+        let end = all[start..]
+            .iter()
+            .position(|w| *w == header(to))
+            .map_or(all.len(), |at| start + at);
+        all[start + 1..end].to_vec()
+    }
+
+    /// A row of a section, as [`section`] lists it.
+    pub(super) fn row(role: Role, name: &str) -> (Role, String) {
+        (role, name.to_owned())
+    }
+
+    /// The horizontal lines in the border colour the last frame painted.
+    fn border_lines<S>(harness: &Harness<'_, S>) -> Vec<[egui::Pos2; 2]> {
+        harness
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::LineSegment { points, stroke }
+                    if points[0].y == points[1].y && stroke.color == tokens::BORDER =>
+                {
+                    Some(*points)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_hairline_under_the_header_shows_once_the_body_is_scrolled_more_than_half_a_point() {
+        // images, op 2, in a 500-point inspector: the sections run past its foot. Each wheel
+        // step scrolls the body half a point.
+        let state = fixture_state("images", RailItem::Content, NodeId::Op { page: 0, ix: 2 });
+        let mut harness = Harness::builder()
+            .with_size(vec2(tokens::INSPECTOR_W, 500.0))
+            .with_context_setup(crate::theme::install)
+            .build_ui_state(|ui, state: &mut AppState| super::ui(ui, state), state);
+        harness.run();
+        let mut seen = Vec::new();
+        for _ in 0..2 {
+            harness.hover_at(egui::pos2(170.0, 400.0));
+            harness.input_mut().events.push(egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, -0.5),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            });
+            harness.run();
+            seen.push(border_lines(&harness));
+        }
+
+        // Half a point: no line yet. A point: the line across the body, at its top.
+        assert_eq!(
+            seen,
+            [vec![], vec![[egui::pos2(8.0, 139.0), egui::pos2(332.0, 139.0)]]]
+        );
+        // Smoke: back at the top, the line goes.
+        harness.input_mut().events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, 1.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run();
+        assert_eq!(border_lines(&harness), Vec::<[egui::Pos2; 2]>::new());
+    }
+}

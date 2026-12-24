@@ -151,3 +151,93 @@ fn a_run_shows_progress_and_can_be_cancelled() {
     run_validation(&mut harness);
     assert!(validated(&harness));
 }
+
+/// Every text painted in the last frame: what it says and the rectangle of its galley.
+fn painted_texts(harness: &Harness<'_, PdfxrayApp>) -> Vec<(String, egui::Rect)> {
+    fn flatten(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| flatten(shape, out)),
+            egui::Shape::Text(text) => out.push((
+                text.galley.text().to_owned(),
+                egui::Rect::from_min_size(text.pos, text.galley.size()),
+            )),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &harness.output().shapes {
+        flatten(&clipped.shape, &mut out);
+    }
+    out
+}
+
+#[test]
+fn the_profile_picker_lists_every_profile_enabled_with_the_chosen_one_selected() {
+    use pdfxray_app::navigator::validation::{PROFILE_LABEL, standard_of};
+    let fake = FakeValidator::ready();
+    let mut harness = validation_tab(&fake, "orphan-mcid");
+
+    harness.get_by_label(PROFILE_LABEL).click();
+    harness.run();
+
+    let rows: Vec<(String, bool, bool)> = Profile::builtin()
+        .iter()
+        .map(|profile| {
+            let name = profile.label();
+            let row = harness.get_by_role_and_label(Role::Button, &name);
+            let flags = (is_selected(&row), row.accesskit_node().is_disabled());
+            (name, flags.0, flags.1)
+        })
+        .collect();
+    let expected: Vec<(String, bool, bool)> = Profile::builtin()
+        .iter()
+        .map(|profile| (profile.label(), *profile == Profile::PdfUa1, false))
+        .collect();
+    assert_eq!(rows, expected);
+
+    // Each row: the profile 8 pt from its left edge, the standard 8 pt from its right edge.
+    let texts = painted_texts(&harness);
+    let mut edges = Vec::new();
+    let mut expected_edges = Vec::new();
+    for profile in Profile::builtin() {
+        let name = profile.label();
+        let row = harness.get_by_role_and_label(Role::Button, &name).rect();
+        let in_row = |text: &str| {
+            texts
+                .iter()
+                .find(|(t, rect)| t == text && row.contains(rect.center()))
+                .map_or_else(|| panic!("`{text}` in its row {row:?}"), |(_, rect)| *rect)
+        };
+        edges.push((in_row(&name).min.x, in_row(standard_of(profile)).max.x));
+        expected_edges.push((row.min.x + 8.0, row.max.x - 8.0));
+    }
+    assert_eq!(edges, expected_edges);
+    // Smoke: the picker itself names the chosen profile.
+    assert_eq!(
+        harness.get_by_label(PROFILE_LABEL).value().as_deref(),
+        Some("PDF/UA-1 · ISO 14289-1")
+    );
+}
+
+#[test]
+fn re_run_appears_once_there_are_results() {
+    use pdfxray_app::navigator::validation::RERUN_LABEL;
+    let fake = FakeValidator::ready();
+    let mut harness = validation_tab(&fake, "orphan-mcid");
+
+    // Before a run the header has nothing to run again; Validate is the way to start.
+    assert!(named(&harness, Region::Navigator, Role::Button, RERUN_LABEL).is_empty());
+    assert_eq!(
+        named(&harness, Region::Navigator, Role::Button, "Validate").len(),
+        1
+    );
+
+    run_validation(&mut harness);
+
+    // Smoke: after it, Re-run replaces Validate.
+    assert_eq!(
+        named(&harness, Region::Navigator, Role::Button, RERUN_LABEL).len(),
+        1
+    );
+    assert!(named(&harness, Region::Navigator, Role::Button, "Validate").is_empty());
+}

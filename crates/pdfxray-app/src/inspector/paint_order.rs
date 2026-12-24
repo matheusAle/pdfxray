@@ -358,6 +358,189 @@ mod tests {
         }
     }
 
+    use egui::{Pos2, Rect, Shape};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use pdfxray_core::OpPosition;
+
+    use super::super::tests::{colour_of, fixture_state, inspector, row, section};
+    use crate::state::{AppState, RailItem};
+
+    /// box-matrix with the stepper on and stopped at operator `ix`, which is selected. Its five
+    /// strokes (ops 2, 5, 8, 11, 14) and the text (op 18) overlap: op 2 is covered by the five
+    /// after it, op 8 by three, op 11 paints over three.
+    fn stepped(ix: u32) -> Harness<'static, AppState> {
+        let op = NodeId::Op { page: 0, ix };
+        let mut state = fixture_state("box-matrix", RailItem::Content, op.clone());
+        state.set_stepper(true);
+        state.step_to(OpPosition::new(0, ix));
+        state.select(op);
+        inspector(state)
+    }
+
+    /// Each row of the stack: its name, whether it is the current operator, whether it is
+    /// disabled.
+    fn stack_rows(harness: &Harness<'_, AppState>, names: &[&str]) -> Vec<(String, bool, bool)> {
+        names
+            .iter()
+            .map(|name| {
+                let node = harness.get_by_role_and_label(Role::Button, name);
+                let node = node.accesskit_node();
+                (
+                    (*name).to_owned(),
+                    node.toggled() == Some(egui::accesskit::Toggled::True),
+                    node.is_disabled(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn three_later_operators_are_all_listed_with_no_more_row_and_no_fold() {
+        let harness = stepped(8);
+
+        assert_eq!(
+            section(&harness, TITLE, super::super::geometry::TITLE),
+            [
+                row(Role::ListItem, "Step: 9 of 20"),
+                row(Role::ListItem, "Paints over: #5 S, #2 S"),
+                row(Role::Link, "Covered later by: op #11 S"),
+                row(Role::Link, "op #14 S"),
+                row(Role::Link, "op #18 Tj “Box matrix”"),
+                row(Role::ListItem, "Visible: 6% · 94% under later ops"),
+                row(Role::Button, "#18 Tj “Box matrix”"),
+                row(Role::Button, "#14 S"),
+                row(Role::Button, "#11 S"),
+                row(Role::Button, "#8 S"),
+                row(Role::Button, "#5 S"),
+                row(Role::Button, "#2 S"),
+            ]
+        );
+        // Smoke: only the current operator's row of the stack is selected, and every row is
+        // enabled.
+        assert_eq!(
+            stack_rows(
+                &harness,
+                &["#18 Tj “Box matrix”", "#14 S", "#11 S", "#8 S", "#5 S", "#2 S"]
+            ),
+            [
+                ("#18 Tj “Box matrix”".to_owned(), false, false),
+                ("#14 S".to_owned(), false, false),
+                ("#11 S".to_owned(), false, false),
+                ("#8 S".to_owned(), true, false),
+                ("#5 S".to_owned(), false, false),
+                ("#2 S".to_owned(), false, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn three_earlier_operators_are_all_named_with_no_more_and_no_fold() {
+        let harness = stepped(11);
+
+        assert_eq!(
+            section(&harness, TITLE, super::super::geometry::TITLE),
+            [
+                row(Role::ListItem, "Step: 12 of 20"),
+                row(Role::ListItem, "Paints over: #8 S, #5 S, #2 S"),
+                row(Role::Link, "Covered later by: op #14 S"),
+                row(Role::Link, "op #18 Tj “Box matrix”"),
+                row(Role::ListItem, "Visible: 6% · 94% under later ops"),
+                row(Role::Button, "#18 Tj “Box matrix”"),
+                row(Role::Button, "#14 S"),
+                row(Role::Button, "#11 S"),
+                row(Role::Button, "#8 S"),
+                row(Role::Button, "#5 S"),
+                row(Role::Button, "#2 S"),
+            ]
+        );
+        // Smoke: the stack marks op 11 as the current one.
+        assert_eq!(
+            stack_rows(&harness, &["#11 S"]),
+            [("#11 S".to_owned(), true, false)]
+        );
+    }
+
+    /// Where the last frame painted `text`: the top left of its galley.
+    fn text_at(harness: &Harness<'_, AppState>, text: &str) -> Pos2 {
+        fn walk(shape: &Shape, text: &str, out: &mut Vec<Pos2>) {
+            match shape {
+                Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, text, out)),
+                Shape::Text(shape) if shape.galley.text() == text => out.push(shape.pos),
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for clipped in &harness.output().shapes {
+            walk(&clipped.shape, text, &mut found);
+        }
+        assert_eq!(found.len(), 1, "`{text}` is painted once: {found:?}");
+        found[0]
+    }
+
+    /// The rectangles of the icons the last frame painted inside `within`.
+    fn icons_in(harness: &Harness<'_, AppState>, within: Rect) -> Vec<Rect> {
+        fn walk(shape: &Shape, within: Rect, out: &mut Vec<Rect>) {
+            match shape {
+                Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, within, out)),
+                Shape::Rect(rect) if rect.brush.is_some() && within.intersects(rect.rect) => {
+                    out.push(rect.rect);
+                }
+                _ => {}
+            }
+        }
+        let mut found = Vec::new();
+        for clipped in &harness.output().shapes {
+            walk(&clipped.shape, within, &mut found);
+        }
+        found
+    }
+
+    #[test]
+    fn five_later_operators_fold_into_a_button_with_its_text_and_chevron_inside_it() {
+        let harness = stepped(2);
+        let fold = harness.get_by_role_and_label(Role::Button, "+2 more later");
+        let (rect, disabled) = (fold.rect(), fold.accesskit_node().is_disabled());
+
+        // The text starts 22 points into the row, the chevron is 10 points wide and centred 12
+        // points before its end.
+        assert_eq!(
+            (
+                disabled,
+                text_at(&harness, "+2 more later").x,
+                icons_in(&harness, rect)
+            ),
+            (
+                false,
+                rect.min.x + 22.0,
+                vec![Rect::from_center_size(
+                    egui::pos2(rect.max.x - 12.0, rect.center().y),
+                    egui::vec2(10.0, 10.0)
+                )]
+            )
+        );
+        // Smoke: the covered-by list stops at three and says how many more there are.
+        assert_eq!(
+            section(&harness, TITLE, super::super::geometry::TITLE)[2..6],
+            [
+                row(Role::Link, "Covered later by: op #5 S"),
+                row(Role::Link, "op #8 S"),
+                row(Role::Link, "op #11 S"),
+                row(Role::ListItem, "+2 more"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_operator_nothing_covers_is_100_percent_visible_in_the_plain_colour() {
+        // Op 18, the text, is painted last: nothing covers it.
+        let harness = stepped(18);
+
+        assert_eq!(colour_of(&harness, "100%"), tokens::TEXT);
+        // Smoke: a covered operator's share is a warning.
+        assert_eq!(colour_of(&stepped(8), "6% · 94% under later ops"), tokens::WARN);
+    }
+
     #[test]
     fn a_fold_row_unfolds_twenty_more_at_a_time_then_folds_back() {
         assert_eq!(after_fold_click(3, 50), 23);

@@ -288,4 +288,108 @@ mod tests {
         assert!((StepTrack::x_of(rect(), 0, 0) - 106.0).abs() < 1e-3);
         assert_eq!(StepTrack::step_at(rect(), 400.0, 0), 0);
     }
+
+    #[test]
+    fn a_page_number_needs_24_points_to_the_next_mark_or_to_the_end() {
+        // 384 usable points for 32 operators: 12 points each. The marks at 0, 2 and 4 are 24
+        // points apart; the one at 31 is 12 points from the end of the track.
+        let rect = Rect::from_min_size(pos2(100.0, 0.0), vec2(396.0, 24.0));
+        let marks = [
+            PageMark { ix: 0, page: 0 },
+            PageMark { ix: 2, page: 1 },
+            PageMark { ix: 4, page: 2 },
+            PageMark { ix: 31, page: 3 },
+        ];
+
+        let shown: Vec<PageIx> = StepTrack::labelled(rect, &marks, 32)
+            .iter()
+            .map(|m| m.page)
+            .collect();
+
+        assert_eq!(shown, [0, 1, 2]);
+        // Smoke: a last mark 24 points from the end has its number.
+        let last = [PageMark { ix: 30, page: 7 }];
+        assert_eq!(StepTrack::labelled(rect, &last, 32), last);
+    }
+
+    /// A track of operators 0 to 80 that moves its knob to what the user picks, and the picks.
+    struct Picking {
+        step: u32,
+        picks: Vec<u32>,
+    }
+
+    fn picking() -> egui_kittest::Harness<'static, Picking> {
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(452.0, 60.0))
+            .with_context_setup(crate::theme::install)
+            .build_ui_state(
+                |ui, state: &mut Picking| {
+                    if let Some(step) = StepTrack::new(state.step, 80).show(ui) {
+                        state.step = step;
+                        state.picks.push(step);
+                    }
+                },
+                Picking {
+                    step: 0,
+                    picks: Vec::new(),
+                },
+            );
+        harness.run();
+        harness
+    }
+
+    /// The point of the track at operator `step` of 80.
+    fn at(harness: &egui_kittest::Harness<'_, Picking>, step: u32) -> egui::Pos2 {
+        use egui_kittest::kittest::Queryable;
+        let track = harness.get_by_label(LABEL).rect();
+        pos2(StepTrack::x_of(track, step, 80), track.center().y)
+    }
+
+    #[test]
+    fn the_track_is_an_enabled_slider_at_the_current_operator() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut harness = picking();
+        harness.state_mut().step = 17;
+        harness.run();
+
+        let node = harness.get_by_label(LABEL);
+        assert_eq!(
+            (
+                node.accesskit_node().role(),
+                node.accesskit_node().is_disabled(),
+                node.accesskit_node().numeric_value()
+            ),
+            (egui::accesskit::Role::Slider, false, Some(17.0))
+        );
+        // Smoke: nothing was picked yet.
+        assert_eq!(harness.state().picks, [] as [u32; 0]);
+    }
+
+    #[test]
+    fn a_click_picks_the_operator_under_it_and_a_drag_each_one_it_moves_to() {
+        let mut harness = picking();
+
+        // A click at operator 20: press and release without moving.
+        let click = at(&harness, 20);
+        harness.hover_at(click);
+        harness.drag_at(click);
+        harness.drop_at(click);
+        harness.run();
+        assert_eq!(harness.state().picks, [20]);
+
+        // A press at 40, then a move to 50 and one to 60, one per frame: the drag starts with the
+        // first move.
+        harness.state_mut().picks.clear();
+        let (from, through, to) = (at(&harness, 40), at(&harness, 50), at(&harness, 60));
+        harness.hover_at(from);
+        harness.drag_at(from);
+        harness.hover_at(through);
+        harness.hover_at(to);
+        harness.drop_at(to);
+        harness.run();
+
+        assert_eq!(harness.state().picks, [50, 60]);
+        // Smoke: the knob is where the drag ended.
+        assert_eq!(harness.state().step, 60);
+    }
 }

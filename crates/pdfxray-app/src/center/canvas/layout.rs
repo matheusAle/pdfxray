@@ -108,6 +108,50 @@ mod tests {
     }
 
     #[test]
+    fn a_page_wider_than_the_view_has_a_gap_on_both_sides() {
+        let layout = layout_pages(&[vec2(300.0, 100.0)], vec2(100.0, 100.0));
+
+        assert_eq!(
+            layout,
+            PageLayout {
+                pages: vec![UiRect::from_min_size(
+                    pos2(PAGE_GAP, PAGE_GAP),
+                    vec2(300.0, 100.0)
+                )],
+                size: vec2(300.0 + PAGE_GAP * 2.0, 100.0 + PAGE_GAP * 2.0),
+            }
+        );
+        // Smoke: a page narrower than the view is centred in it instead.
+        assert_eq!(
+            layout_pages(&[vec2(60.0, 100.0)], vec2(100.0, 100.0)).pages,
+            [UiRect::from_min_size(pos2(20.0, PAGE_GAP), vec2(60.0, 100.0))]
+        );
+    }
+
+    #[test]
+    fn a_page_with_no_width_or_no_height_anchors_nothing() {
+        let view = vec2(400.0, 300.0);
+        let after = layout_pages(&[vec2(200.0, 100.0)], view);
+        let degenerate = |size| PageLayout {
+            pages: vec![UiRect::from_min_size(pos2(PAGE_GAP, PAGE_GAP), size)],
+            size: view,
+        };
+        let (offset, at) = (vec2(0.0, 0.0), vec2(20.0, 20.0));
+
+        assert_eq!(
+            [vec2(0.0, 100.0), vec2(200.0, 0.0)].map(|size| anchored_offset(
+                &degenerate(size),
+                &after,
+                offset,
+                at
+            )),
+            [None, None]
+        );
+        // Smoke: a page with a size has an anchor.
+        assert_eq!(anchored_offset(&after, &after, offset, at), Some(offset));
+    }
+
+    #[test]
     fn a_zoom_keeps_the_point_under_the_anchor_on_the_same_spot_of_its_page() {
         let view = vec2(400.0, 300.0);
         let before = layout_pages(&[vec2(500.0, 600.0); 3], view);

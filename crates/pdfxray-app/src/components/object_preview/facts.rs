@@ -455,7 +455,7 @@ fn function_name(t: i64) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use pdfxray_core::{ImageVisual, ObjRef, Visual, VisualKind};
+    use pdfxray_core::{ColorSpaceVisual, ImageVisual, ObjRef, ShadingVisual, Visual, VisualKind};
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -509,5 +509,227 @@ mod tests {
             }),
             "1"
         );
+    }
+
+    #[test]
+    fn a_number_one_billionth_off_a_whole_one_is_no_longer_whole() {
+        // The tolerance is strictly under 1e-9: 1e-9 itself is two decimals.
+        assert_eq!(short(1e-9), ".00");
+        // Smoke: half of it is noise, and the number is whole.
+        assert_eq!(short(5e-10), "0");
+    }
+
+    fn page(index: u32) -> Visual {
+        Visual {
+            obj: ObjRef::new(3, 0),
+            kind: VisualKind::Page(index),
+        }
+    }
+
+    #[test]
+    fn a_page_is_named_one_based_on_its_card_and_in_its_row() {
+        // Page index 0 is the first page.
+        let visual = page(0);
+
+        assert_eq!(
+            summary(&visual),
+            Summary {
+                meta: "page 1, as on the canvas".to_owned(),
+                chips: vec![ChipFact::new("page 1")],
+                chip: ChipFact::new("page 1"),
+            }
+        );
+        assert_eq!(facts(&visual), [Fact::new("Picture", "page 1, as on the canvas")]);
+        // Smoke: the next page is page 2.
+        assert_eq!(summary(&page(1)).chip, ChipFact::new("page 2"));
+    }
+
+    fn image(bits: Option<u32>) -> Visual {
+        Visual {
+            obj: ObjRef::new(9, 0),
+            kind: VisualKind::Image(ImageVisual {
+                width: 4,
+                height: 2,
+                bits_per_component: bits,
+                color_space: Some("DeviceGray".to_owned()),
+                image_mask: false,
+                soft_mask: true,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_one_bit_image_that_is_no_mask_says_one_bit_per_component() {
+        // A 4 × 2 DeviceGray image of 1 bit per sample, with a soft mask, not a stencil mask.
+        assert_eq!(
+            facts(&image(Some(1))),
+            [
+                Fact::new("Pixels", "4 × 2"),
+                Fact::new("Depth", "1 bit per component"),
+                Fact::new("Colour space", "DeviceGray"),
+                Fact::new("Alpha", "soft mask (SMask)"),
+            ]
+        );
+        // Smoke: 8 bits is plural, and no depth is the data's.
+        assert_eq!(
+            facts(&image(Some(8)))[1],
+            Fact::new("Depth", "8 bits per component")
+        );
+        assert_eq!(
+            facts(&image(None))[1],
+            Fact::new("Depth", "set by the image data")
+        );
+    }
+
+    fn space(family: &str, components: usize, swatches: usize) -> Visual {
+        Visual {
+            obj: ObjRef::new(5, 0),
+            kind: VisualKind::ColorSpace(ColorSpaceVisual {
+                family: family.to_owned(),
+                summary: format!("{family} (test)"),
+                components,
+                icc_profile: false,
+                swatches: vec![vec![0.5; components]; swatches],
+                columns: 4,
+            }),
+        }
+    }
+
+    fn swatches_row(visual: &Visual) -> Fact {
+        facts(visual).pop().expect("a swatches row")
+    }
+
+    #[test]
+    fn a_one_component_space_is_a_ramp_and_the_others_count_their_samples() {
+        // CalGray has 1 component and 8 ramp steps; Lab has 3 components and 9 samples.
+        let gray = space("CalGray", 1, 8);
+        let lab = space("Lab", 3, 9);
+
+        assert_eq!(
+            facts(&gray),
+            [
+                Fact::new("Space", "CalGray (test)"),
+                Fact::new("Components", "1"),
+                Fact::new("Swatches", "a ramp, black to white"),
+            ]
+        );
+        assert_eq!(swatches_row(&lab), Fact::new("Swatches", "9 sample colours"));
+        // Smoke: a palette is a palette, whatever its components.
+        assert_eq!(
+            swatches_row(&space("Indexed", 1, 2)),
+            Fact::new("Palette", "Indexed · 2 colours")
+        );
+    }
+
+    #[test]
+    fn a_palette_counts_colours_and_any_other_space_swatches_one_or_many() {
+        let count = |family: &str, n: usize| match &space(family, 3, n).kind {
+            VisualKind::ColorSpace(space) => swatch_count(space),
+            _ => unreachable!(),
+        };
+
+        assert_eq!(
+            [
+                count("Indexed", 1),
+                count("I", 2),
+                count("CalRGB", 1),
+                count("CalRGB", 9),
+                count("CalRGB", 0),
+            ],
+            ["1 colour", "2 colours", "1 swatch", "9 swatches", "0 swatches"]
+        );
+        // Smoke: the card's chip and caption say the same.
+        assert_eq!(
+            summary(&space("Indexed", 1, 1)).chip,
+            ChipFact::new("Indexed · 1 colour")
+        );
+    }
+
+    #[test]
+    fn a_font_counts_the_codes_it_shows_in_words() {
+        assert_eq!(
+            [codes_shown(0), codes_shown(1), codes_shown(3)],
+            ["none on the pages", "1 distinct code", "3 distinct codes"]
+        );
+        // Smoke: a large count is plural too.
+        assert_eq!(codes_shown(256), "256 distinct codes");
+    }
+
+    fn shading(stops: usize) -> Visual {
+        Visual {
+            obj: ObjRef::new(6, 0),
+            kind: VisualKind::Shading(ShadingVisual {
+                shading_type: Some(2),
+                summary: "axial (type 2), DeviceRGB".to_owned(),
+                color_space: Some("DeviceRGB".to_owned()),
+                area: None,
+                axis: None,
+                extend: [true, false],
+                function_type: Some(0),
+                stops: vec![
+                    ShadingStop {
+                        t: 0.0,
+                        position: 0.0,
+                        color: vec![0.5; 3],
+                    };
+                    stops
+                ],
+            }),
+        }
+    }
+
+    #[test]
+    fn a_shading_counts_its_stops_in_its_header_and_chip() {
+        // An axial DeviceRGB shading with a sampled function, extended at the start only.
+        assert_eq!(
+            summary(&shading(1)),
+            Summary {
+                meta: "axial · 1 stop · DeviceRGB".to_owned(),
+                chips: vec![
+                    ChipFact::new("Type 2 · axial"),
+                    ChipFact::new("Extend true false"),
+                    ChipFact::new("Function 0 · sampled"),
+                ],
+                chip: ChipFact::new("axial · 1 stop"),
+            }
+        );
+        assert_eq!(summary(&shading(2)).meta, "axial · 2 stops · DeviceRGB");
+        // Smoke: without stops the header does not count them.
+        assert_eq!(summary(&shading(0)).meta, "axial · DeviceRGB");
+        assert_eq!(summary(&shading(0)).chip, ChipFact::new("axial"));
+    }
+
+    #[test]
+    fn shading_and_function_types_have_the_names_of_the_standard() {
+        let shadings: Vec<&str> = (0..=8).map(shading_name).collect();
+        let functions: Vec<&str> = (0..=5).map(function_name).collect();
+
+        assert_eq!(
+            shadings,
+            [
+                "unknown",
+                "function-based",
+                "axial",
+                "radial",
+                "free-form mesh",
+                "lattice mesh",
+                "Coons patch mesh",
+                "tensor patch mesh",
+                "unknown",
+            ]
+        );
+        assert_eq!(
+            functions,
+            [
+                "sampled",
+                "unknown",
+                "exponential",
+                "stitching",
+                "PostScript",
+                "unknown"
+            ]
+        );
+        // Smoke: the inspector row of a shading uses them.
+        assert_eq!(facts(&shading(0))[2], Fact::new("Function", "sampled (type 0)"));
     }
 }

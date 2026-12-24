@@ -562,3 +562,266 @@ fn snapshot_copy_without_a_pointer_and_a_folded_array() {
 
     harness.snapshot("prop_rows_copied_toast");
 }
+
+#[test]
+fn a_right_click_opens_the_value_menu_without_moving_the_keyboard() {
+    let mut harness = rows_harness();
+
+    harness
+        .get_by_role_and_label(Role::Label, "Parent")
+        .click_secondary();
+    harness.run_steps(3);
+
+    // The menu is open, and no line of it has the keyboard.
+    assert_eq!(menu_lines(&harness).len(), 3);
+    assert_eq!(focused_name(&harness), None);
+    // Smoke: ⇧F10 on a row puts the keyboard on the first line.
+    harness.key_press(Key::Escape);
+    harness.run_steps(2);
+    tab_to(&mut harness, "Size: 1 KB");
+    press(&mut harness, Modifiers::SHIFT, Key::F10);
+    harness.run_steps(2);
+    assert_eq!(focused_name(&harness).as_deref(), Some(context_menu::COPY_VALUE));
+}
+
+#[test]
+fn the_value_menu_lights_the_line_under_the_pointer_unless_it_is_disabled() {
+    let mut harness = rows_harness();
+    // A plain value: Follow link is disabled.
+    harness
+        .get_by_role_and_label(Role::Label, "Size")
+        .click_secondary();
+    harness.run_steps(3);
+    // The fills of the line `name` while the pointer rests on it.
+    let fills_under_pointer = |harness: &mut Harness<'_, u32>, name: &str| {
+        let line = harness.get_by_role_and_label(Role::MenuItem, name).rect();
+        harness.hover_at(line.center());
+        harness.run_steps(2);
+        rect_shapes_at(&shapes_of(harness), line)
+            .into_iter()
+            .map(|r| r.fill)
+            .collect::<Vec<_>>()
+    };
+
+    let copy = fills_under_pointer(&mut harness, context_menu::COPY_VALUE);
+    let follow = fills_under_pointer(&mut harness, context_menu::FOLLOW_LINK);
+
+    assert_eq!(
+        (copy, follow),
+        (vec![tokens::NEUTRAL_HOVER], vec![egui::Color32::TRANSPARENT])
+    );
+    // Smoke: the menu is still open on the same three lines.
+    assert_eq!(
+        menu_lines(&harness),
+        [
+            (context_menu::COPY_VALUE.to_owned(), true),
+            (context_menu::COPY_KEY_AND_VALUE.to_owned(), true),
+            (context_menu::FOLLOW_LINK.to_owned(), false),
+        ]
+    );
+}
+
+// ---- what a row reports, and its parts ----
+
+/// Rows that record, in their state, the key of each copy they report.
+fn copying(ui: &mut egui::Ui, copies: &mut Vec<&'static str>) {
+    on_surface(ui, |ui| {
+        if PropRow::new("Width", "70.56 mm")
+            .copy_text("200 pt")
+            .show(ui)
+            .copied
+        {
+            copies.push("Width");
+        }
+        if PropRow::new("Size", "1 KB").show(ui).copied {
+            copies.push("Size");
+        }
+    });
+}
+
+#[test]
+fn a_row_reports_each_copy_once_from_the_keys_or_its_icon_and_nothing_else() {
+    // Two rows; "Width" copies "200 pt" instead of what it shows.
+    let mut harness = builder(vec2(360.0, 120.0)).build_ui_state(copying, Vec::new());
+    harness.run();
+    harness.remove_cursor();
+    harness.run();
+    assert_eq!(*harness.state(), [] as [&str; 0], "no copy before any");
+
+    tab_to(&mut harness, "Width: 70.56 mm");
+    press(&mut harness, Modifiers::COMMAND, Key::C);
+    harness.run_steps(2);
+    press(&mut harness, Modifiers::COMMAND | Modifiers::SHIFT, Key::C);
+    harness.run_steps(2);
+    let size = harness.get_by_label("Size: 1 KB").rect();
+    harness.hover_at(size.center());
+    harness.run();
+    harness.get_by_role_and_label(Role::Button, "Copy Size").click();
+    harness.run();
+
+    assert_eq!(*harness.state(), ["Width", "Width", "Size"]);
+    // Smoke: what the last one copied is the shown value.
+    assert_eq!(copied(&harness), None, "the frame after the click");
+}
+
+#[test]
+fn a_row_its_copy_icon_and_a_long_value_are_enabled_for_assistive_tech() {
+    // A short row and a row of 224 widths, which wraps and folds.
+    let long = widths(224);
+    let value = long.clone();
+    let mut harness = builder(vec2(360.0, 200.0)).build_ui(move |ui| {
+        on_surface(ui, |ui| {
+            PropRow::new("Size", "1 KB").show(ui);
+            PropRow::new("/Widths", &value).show(ui);
+        });
+    });
+    harness.run();
+    let size = harness.get_by_label("Size: 1 KB").rect();
+    harness.hover_at(size.center());
+    harness.run();
+
+    let enabled = |role: Role, name: &str| {
+        !harness
+            .get_by_role_and_label(role, name)
+            .accesskit_node()
+            .is_disabled()
+    };
+    assert_eq!(
+        [
+            enabled(Role::ListItem, "Size: 1 KB"),
+            enabled(Role::Button, "Copy Size"),
+            enabled(Role::Label, &long),
+        ],
+        [true; 3]
+    );
+    // Smoke: the long row is named by its key and its value cut after 80 characters.
+    assert!(
+        harness
+            .query_by_label(&format!("/Widths: {}…", &long[..80]))
+            .is_some()
+    );
+}
+
+/// Runs one frame at `time`, in the input's seconds.
+fn frame_at<S>(harness: &mut Harness<'_, S>, time: f64) {
+    harness.input_mut().time = Some(time);
+    harness.step();
+}
+
+#[test]
+fn the_check_asks_for_the_frame_that_ends_it_and_is_gone_at_that_moment() {
+    // ⌘C on the focused row "Width" at 10 s: the check lasts 1.2 s, the toast 1.6 s.
+    let mut harness = rows_harness();
+    tab_to(&mut harness, "Width: 70.56 mm");
+    harness.input_mut().time = Some(10.0);
+    press(&mut harness, Modifiers::COMMAND, Key::C);
+
+    // At 11 s, once the frames the jump in time asks for are done, the next is for 11.2 s.
+    frame_at(&mut harness, 11.0);
+    harness.run();
+    let wait = harness.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert!(
+        (wait.as_secs_f64() - 0.2).abs() < 1e-3,
+        "{wait:?} until the check ends"
+    );
+    assert!(harness.query_by_label("Copied Width").is_some());
+
+    frame_at(&mut harness, 10.0 + prop_row::COPIED_FOR);
+    assert_eq!(
+        (
+            harness.query_by_label("Copied Width").is_some(),
+            harness.query_by_label("Copy Width").is_some()
+        ),
+        (false, true),
+        "at 1.2 s the focused row shows its copy icon again"
+    );
+    // Smoke: the toast is still up.
+    assert!(harness.query_by_role(Role::Status).is_some());
+}
+
+#[test]
+fn a_long_key_is_cut_4_points_before_the_value_column() {
+    // A key of 60 narrow letters: the key column is 116 points from an 8-point padding, and the
+    // key stops 4 points short of it.
+    let key = "i".repeat(60);
+    let shown = key.clone();
+    let mut harness = builder(vec2(360.0, 80.0)).build_ui(move |ui| {
+        on_surface(ui, |ui| {
+            PropRow::new(&shown, "1 KB").show(ui);
+        });
+    });
+    harness.run();
+
+    let row = harness.get_by_label(&format!("{key}: 1 KB")).rect();
+    let cut = harness.get_by_role_and_label(Role::Label, &key).rect();
+    let end = cut.max.x - row.min.x;
+    assert!(
+        (prop_row::KEY_W..prop_row::KEY_W + 4.0).contains(&end),
+        "the key ends {end} into the row"
+    );
+    assert_eq!(cut.min.x - row.min.x, 8.0);
+    // Smoke: the value starts at the value column.
+    let value = harness.get_by_role_and_label(Role::Label, "1 KB").rect();
+    assert_eq!(value.min.x - row.min.x, prop_row::VALUE_X);
+}
+
+#[test]
+fn a_wrapped_value_keeps_clear_of_the_key_the_swatch_the_trailing_icon_and_the_copy_icon() {
+    // A row with a swatch and a trailing check, and a value of 100 one-letter words that wraps.
+    // The value starts after the key column and the swatch (14 + 6), and its lines end within one
+    // word of the width left: the row less the key column, the copy icon (20), the padding
+    // (8 + 8), the swatch (20) and the trailing icon (18).
+    let words = vec!["a"; 100].join(" ");
+    let value = words.clone();
+    let mut harness = builder(vec2(360.0, 400.0)).build_ui(move |ui| {
+        on_surface(ui, |ui| {
+            PropRow::new("Text", &value)
+                .swatch(egui::Color32::RED)
+                .trailing(Icon::Check, tokens::OK)
+                .show(ui);
+        });
+    });
+    harness.run();
+
+    let row = harness.get_by_label(&format!("Text: {}…", &words[..80])).rect();
+    let text = harness.get_by_role_and_label(Role::Label, &words).rect();
+    let room = row.width() - prop_row::KEY_W - 20.0 - 16.0 - 20.0 - 18.0;
+    let word = harness
+        .ctx
+        .fonts_mut(|f| 2.0 * f.glyph_width(&fonts::mono(tokens::mono::BODY), 'a'));
+
+    assert_eq!(text.min.x - row.min.x, prop_row::VALUE_X + 20.0);
+    let short_of_room = text.min.x + room - text.max.x;
+    assert!(
+        (0.0..word).contains(&short_of_room),
+        "{short_of_room} short of {room} points of room"
+    );
+    // Smoke: the value wraps onto many lines.
+    assert!(text.height() > 5.0 * 14.0, "{text:?}");
+}
+
+#[test]
+fn the_copy_icon_is_washed_under_the_pointer_until_it_turns_into_the_check() {
+    let mut harness = rows_harness();
+    let row = harness.get_by_label("Size: 1 KB").rect();
+    harness.hover_at(row.center());
+    harness.run();
+    let icon = harness.get_by_role_and_label(Role::Button, "Copy Size").rect();
+
+    harness.hover_at(icon.center());
+    harness.run();
+    let fills = |harness: &Harness<'_, u32>| -> Vec<egui::Color32> {
+        rect_shapes_at(&shapes_of(harness), icon)
+            .into_iter()
+            .map(|r| r.fill)
+            .collect()
+    };
+    assert_eq!(fills(&harness), [tokens::NEUTRAL_ACTIVE]);
+
+    harness.get_by_role_and_label(Role::Button, "Copy Size").click();
+    harness.run_steps(2);
+
+    // Smoke: the check is not washed.
+    assert!(harness.query_by_label("Copied Size").is_some());
+    assert_eq!(fills(&harness), []);
+}

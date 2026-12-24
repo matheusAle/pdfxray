@@ -453,4 +453,161 @@ mod tests {
         assert_eq!(rows[0].place, "5 0 R");
         assert_eq!(rows[0].target, NodeId::Diagnostic(0));
     }
+
+    fn diagnostic(
+        code: &'static str,
+        span: [usize; 2],
+        object: Option<ObjRef>,
+    ) -> pdfxray_core::DiagnosticInfo {
+        pdfxray_core::DiagnosticInfo {
+            code,
+            severity: Severity::Warning,
+            message: format!("{code} found"),
+            span,
+            object,
+        }
+    }
+
+    #[test]
+    fn a_diagnostic_without_an_object_is_placed_in_the_trailer_or_at_its_bytes() {
+        // Four problems the reader could not tie to an object but one: two of the trailer's own
+        // (by their code), one at bytes 10 to 42 of the file, and one in object 5.
+        let mut info = fixture("minimal-one-page").info();
+        info.diagnostics = vec![
+            diagnostic("startxref-missing", [0, 9], None),
+            diagnostic("trailer-unreadable", [3, 7], None),
+            diagnostic("xref-offset-wrong", [10, 42], None),
+            diagnostic("stream-length-wrong", [50, 60], Some(ObjRef::new(5, 0))),
+        ];
+
+        let rows = all_rows(&info);
+
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.code, r.place.as_str(), r.target.clone()))
+                .collect::<Vec<_>>(),
+            [
+                ("startxref-missing", "trailer", NodeId::Diagnostic(0)),
+                ("trailer-unreadable", "trailer", NodeId::Diagnostic(1)),
+                ("xref-offset-wrong", "bytes 10..42", NodeId::Diagnostic(2)),
+                ("stream-length-wrong", "5 0 R", NodeId::Diagnostic(3)),
+            ]
+        );
+        // Smoke: the message and severity are the reader's, unchanged.
+        assert_eq!(
+            (rows[2].severity, rows[2].message.as_str()),
+            (Severity::Warning, "xref-offset-wrong found")
+        );
+    }
+
+    #[test]
+    fn a_square_page_turned_a_quarter_stays_portrait_both_ways() {
+        // Page 1 of the fixture, its crop box made a 300 pt square and turned 90°.
+        let doc = fixture("minimal-one-page");
+        let mut info = doc.page(0).unwrap().clone();
+        info.crop_box = pdfxray_core::Rect {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 300.0,
+            y1: 300.0,
+        };
+        info.rotate = 90;
+
+        assert_eq!(
+            rotation_message(0, &info),
+            "Page 1 is rotated 90°: shown portrait, coordinates stay portrait"
+        );
+        // Smoke: one point wider and it is a landscape page shown portrait.
+        info.crop_box.x1 = 301.0;
+        assert_eq!(
+            rotation_message(0, &info),
+            "Page 1 is rotated 90°: shown portrait, coordinates stay landscape"
+        );
+    }
+
+    /// The texts `line` draws for `row` in a row `width` wide: each with whether it was cut, and
+    /// where it starts and ends.
+    fn laid_out(row: &Row, width: f32) -> Vec<(String, bool, f32, f32)> {
+        let (shapes, _) = crate::drawer::tests::drawn(&mut AppState::default(), width, None, |ui, _| {
+            let _ = line(ui, 0, row);
+        });
+        crate::drawer::tests::texts(&shapes)
+    }
+
+    #[test]
+    fn each_column_of_a_row_is_cut_at_its_own_edge() {
+        // The narrowest drawer: a row 388 wide, every text too long for its column, so each is
+        // cut with a `…` at the column's edge (within one mono or body glyph).
+        let row = Row {
+            severity: Severity::Error,
+            code: "a-diagnostic-code-far-too-long-for-its-column",
+            message: "A message far too long to fit the room the row leaves it at all".to_owned(),
+            place: "bytes 1234567..7654321".to_owned(),
+            target: NodeId::Diagnostic(0),
+        };
+        let width = 388.0;
+        let (code_w, place_w) = side_columns(width);
+        let code_x = 4.0 + ICON_W;
+        let message_x = code_x + code_w;
+        let place_x = width - 6.0 - place_w;
+        // Each column: where it starts and where it ends.
+        let columns = [
+            (code_x, message_x - 6.0),
+            (message_x, place_x - 8.0),
+            (place_x, width - 6.0),
+        ];
+
+        let texts = laid_out(&row, width);
+
+        assert_eq!(texts.len(), 3, "{texts:?}");
+        for ((text, cut, from, to), (left, right)) in texts.iter().zip(columns) {
+            assert!(cut, "{text:?} is cut");
+            assert!(
+                *from >= left - 0.01 && *to <= right + 0.01 && *to - *from > right - left - 9.0,
+                "{text:?} spans {from}..{to}, its column {left}..{right}"
+            );
+        }
+        // Smoke: short texts in a wide row are whole, the place ending at the row's inset.
+        let short = Row {
+            code: "xref-offset-wrong",
+            message: "Off by four".to_owned(),
+            place: "5 0 R".to_owned(),
+            ..row
+        };
+        let texts = laid_out(&short, 900.0);
+        assert_eq!(
+            texts
+                .iter()
+                .map(|(text, cut, ..)| (text.as_str(), *cut))
+                .collect::<Vec<_>>(),
+            [
+                ("xref-offset-wrong", false),
+                ("Off by four", false),
+                ("5 0 R", false)
+            ]
+        );
+        assert!((texts[2].3 - (900.0 - 6.0)).abs() < 0.01, "{texts:?}");
+    }
+
+    #[test]
+    fn a_row_is_an_enabled_button_named_by_its_code() {
+        let row = Row {
+            severity: Severity::Warning,
+            code: "xref-offset-wrong",
+            message: "Off by four".to_owned(),
+            place: "5 0 R".to_owned(),
+            target: NodeId::Diagnostic(0),
+        };
+        let mut state = AppState::default();
+
+        let (_, nodes) = crate::drawer::tests::drawn(&mut state, 600.0, None, |ui, _| {
+            let _ = line(ui, 0, &row);
+        });
+
+        let buttons: Vec<(String, bool)> = crate::drawer::tests::named(&nodes, egui::accesskit::Role::Button)
+            .into_iter()
+            .map(|(name, node)| (name, node.is_disabled()))
+            .collect();
+        assert_eq!(buttons, [("xref-offset-wrong".to_owned(), false)]);
+    }
 }

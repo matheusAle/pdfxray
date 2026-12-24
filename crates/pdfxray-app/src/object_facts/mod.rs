@@ -467,3 +467,161 @@ fn referrer_label(doc: &Document, page_of: &HashMap<ObjRef, PageIx>, from: ObjRe
         "dictionary".to_owned()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::time::Duration;
+
+    use pdfxray_fixtures::{PdfVersion, PdfWriter, Trailer};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::test_support::fixture;
+
+    fn loaded(doc: Document) -> LoadedDocument {
+        LoadedDocument::new(doc, Path::new("test.pdf"), Duration::ZERO)
+    }
+
+    fn written(w: PdfWriter) -> LoadedDocument {
+        loaded(Document::from_bytes("test.pdf", w.into_output().unwrap().bytes).unwrap())
+    }
+
+    fn r(num: u32) -> ObjRef {
+        ObjRef::new(num, 0)
+    }
+
+    /// A page whose `/Contents` is an indirect array (object 6) of two streams.
+    fn contents_array() -> LoadedDocument {
+        let mut w = PdfWriter::new(PdfVersion::V1_7);
+        w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        w.object(
+            2,
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>",
+        );
+        w.object(3, "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>");
+        w.stream(4, "", b"q 1 0 0 1 5 5 cm");
+        w.stream(5, "", b"0 0 10 10 re f Q");
+        w.object(6, "[4 0 R 5 0 R]");
+        w.finish_table(&Trailer::new(1)).unwrap();
+        written(w)
+    }
+
+    /// The catalog (1) starts a chain of dictionaries 3, 4, … 203, each naming the next with
+    /// `/Next`: object `n` is `n - 2` references below the catalog.
+    fn chain() -> LoadedDocument {
+        let mut w = PdfWriter::new(PdfVersion::V1_7);
+        w.object(1, "<< /Type /Catalog /Pages 2 0 R /Next 3 0 R >>");
+        w.object(2, "<< /Type /Pages /Kids [] /Count 0 >>");
+        for n in 3..203 {
+            w.object(n, format!("<< /Next {} 0 R >>", n + 1));
+        }
+        w.object(203, "<< /Last true >>");
+        w.finish_table(&Trailer::new(1)).unwrap();
+        written(w)
+    }
+
+    #[test]
+    fn the_trailer_is_the_newest_revision_s_and_nothing_in_it_is_flagged() {
+        let doc = loaded(fixture("minimal-one-page"));
+
+        let facts = build_trailer(&doc).unwrap();
+
+        assert_eq!(
+            (
+                facts.object,
+                facts.revision,
+                facts.defined_in,
+                facts.read_only,
+                facts.changed_later,
+                facts.position,
+                facts.kind,
+                facts.type_line.as_str(),
+            ),
+            (
+                None,
+                0,
+                0,
+                false,
+                false,
+                Position {
+                    offset: None,
+                    in_object_stream: None,
+                    index_ok: true,
+                },
+                ObjectKind::Trailer,
+                "dictionary · trailer",
+            )
+        );
+        // Smoke: a file of two revisions has its trailer in the second one.
+        let updated = build_trailer(&loaded(fixture("incremental-update"))).unwrap();
+        assert_eq!((updated.revision, updated.defined_in), (1, 1));
+    }
+
+    #[test]
+    fn an_object_inside_an_object_stream_says_which_one_holds_it() {
+        // xref-stream-objstm keeps the catalog (1) in the object stream 6.
+        let doc = loaded(fixture("xref-stream-objstm"));
+
+        let catalog = build(&doc, r(1), None).unwrap();
+
+        assert_eq!(
+            catalog.position,
+            Position {
+                offset: None,
+                in_object_stream: Some(r(6)),
+                index_ok: true,
+            }
+        );
+        // Smoke: the object stream itself has bytes of its own.
+        let stream = build(&doc, r(6), None).unwrap();
+        assert_eq!(stream.position.in_object_stream, None);
+        assert!(stream.position.offset.is_some());
+    }
+
+    #[test]
+    fn an_object_the_index_points_past_says_so() {
+        // broken-xref-offsets records object 3 at 128; it starts at 121.
+        let doc = loaded(fixture("broken-xref-offsets"));
+
+        let page = build(&doc, r(3), None).unwrap();
+
+        let codes: Vec<&str> = page.diagnostics.iter().map(|d| d.code).collect();
+        assert_eq!(codes, ["xref-offset-wrong"]);
+        assert!(!page.position.index_ok);
+        // Smoke: an object the index has right is fine.
+        assert!(build(&doc, r(1), None).unwrap().position.index_ok);
+    }
+
+    #[test]
+    fn an_array_of_content_streams_runs_no_operators_of_its_own() {
+        let doc = contents_array();
+
+        let array = build(&doc, r(6), None).unwrap();
+
+        assert_eq!(
+            (array.kind, array.ops, array.text, array.subtitle.as_str()),
+            (ObjectKind::Array, None, None, "Array · 2 items")
+        );
+        // Smoke: it is known as page 1's `/Contents`, the page whose operators it would select.
+        assert_eq!(
+            (array.page, array.relation.as_deref()),
+            (Some(0), Some("/Contents of page 1"))
+        );
+    }
+
+    #[test]
+    fn the_path_from_the_trailer_is_looked_for_through_two_hundred_objects() {
+        let doc = chain();
+
+        // Object 202 is 200 references below the catalog: the catalog is the 201st object the
+        // search looks at, the last one it may.
+        let mut expected = vec![r(1)];
+        expected.extend((3..=202).map(r));
+        assert_eq!(build(&doc, r(202), None).unwrap().crumbs, expected);
+        // One further down, the catalog would be the 202nd: the search gives up.
+        assert_eq!(build(&doc, r(203), None).unwrap().crumbs, [r(203)]);
+        // Smoke: close to the catalog the path is short.
+        assert_eq!(build(&doc, r(4), None).unwrap().crumbs, [r(1), r(3), r(4)]);
+    }
+}

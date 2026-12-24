@@ -719,3 +719,447 @@ fn the_decoded_and_raw_switch_sits_at_the_right_end_of_the_object_header() {
     assert!(decoded.max.x <= raw.min.x, "{decoded:?} {raw:?}");
     assert!((decoded.center().y - title.center().y).abs() < 6.0);
 }
+
+/// The references of object 6 of [`views_file`]: 70 of them, `10 0 R` to `79 0 R`, more than three
+/// lines of the dictionary hold.
+fn many_refs() -> Vec<String> {
+    (10..80).map(|n| format!("{n} 0 R")).collect()
+}
+
+/// The operands of the one operator of [`views_file`]: 120 dash lengths and the phase.
+fn dash_operands() -> String {
+    let dashes: Vec<String> = (0..120).map(|n| (n % 9 + 1).to_string()).collect();
+    format!("[{}] 0", dashes.join(" "))
+}
+
+/// A one-page file for the views of the Objects entry. Its content stream (4) is one operator, a
+/// dash pattern of 120 numbers; object 5 is a stream of three lines of text, the last one longer
+/// than the view; object 6 is a dictionary of 42 lines whose `/Refs` array wraps and folds.
+fn views_file() -> std::path::PathBuf {
+    use std::fmt::Write as _;
+
+    use pdfxray_fixtures::writer::{PdfVersion, PdfWriter, Trailer};
+    let mut w = PdfWriter::new(PdfVersion::V1_7);
+    w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    w.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    w.object(
+        3,
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+    );
+    w.stream(4, "", format!("{} d\n", dash_operands()).as_bytes());
+    let long = "word ".repeat(80);
+    w.stream(5, "", format!("first line\nsecond line\n{long}\n").as_bytes());
+    let keys = (1..=40).fold(String::new(), |mut keys, n| {
+        write!(keys, " /K{n} {n}").unwrap();
+        keys
+    });
+    w.object(6, format!("<< /Refs [{}]{keys} >>", many_refs().join(" ")));
+    w.finish_table(&Trailer::new(1)).unwrap();
+    let path = std::env::temp_dir().join("pdfxray-objects-views.pdf");
+    std::fs::write(&path, w.into_output().unwrap().bytes).unwrap();
+    path
+}
+
+/// [`views_file`] open on the Objects entry with object `n` selected.
+fn views_at(n: u32) -> Harness<'static, PdfxrayApp> {
+    let mut harness = app();
+    common::open_path(&mut harness, views_file());
+    click_rail(&mut harness, "Objects");
+    harness.state_mut().state.select(obj(n));
+    harness.run_steps(3);
+    harness
+}
+
+/// The node of the label whose text is `text` in the centre.
+fn label_rect(harness: &Harness<'_, PdfxrayApp>, text: &str) -> egui::Rect {
+    the(harness, Region::Center, Role::Label, text).rect()
+}
+
+#[test]
+fn an_object_that_a_later_revision_added_says_which_revision_it_is_missing_from() {
+    let mut harness = objects_at("incremental-update", 6);
+    assert!(harness.state().state.object_facts().is_some());
+
+    // Revision 1 of 2, which 6 0 obj is not in.
+    harness.state_mut().state.set_revision(Some(0));
+    harness.run_steps(3);
+
+    assert_eq!(center(&harness), ["6 0 R does not exist in revision 1."]);
+    // Smoke: back to the newest revision, the object is there again.
+    harness.state_mut().state.set_revision(None);
+    harness.run_steps(3);
+    assert!(harness.state().state.object_facts().is_some());
+}
+
+#[test]
+fn one_operator_is_counted_in_the_singular_and_its_row_is_a_live_button() {
+    let harness = views_at(4);
+
+    let shown = center(&harness);
+    assert!(shown.contains(&"1 operator".to_owned()), "{shown:?}");
+    let row = the(&harness, Region::Center, Role::Button, "#0");
+    assert_eq!(
+        (row.accesskit_node().is_disabled(), common::is_selected(&row)),
+        (false, false)
+    );
+    // Smoke: a stream of three text lines is not counted in operators.
+    let harness = views_at(5);
+    assert!(
+        !center(&harness)
+            .iter()
+            .any(|t| t.ends_with(" operator") || t.ends_with(" operators"))
+    );
+}
+
+/// The cursor while the pointer rests on `at`.
+fn cursor_over(harness: &mut Harness<'_, PdfxrayApp>, at: egui::Pos2) -> egui::CursorIcon {
+    harness.hover_at(at);
+    harness.run_steps(2);
+    harness.output().platform_output.cursor_icon
+}
+
+#[test]
+fn an_instruction_row_keeps_its_operator_clear_of_the_note_and_cuts_the_operands_short() {
+    let mut harness = views_at(4);
+    harness.state_mut().state.objects.explain = true;
+    harness.run_steps(3);
+    // One `d` whose 120 numbers do not fit the row beside the operator and the note.
+    let row = the(&harness, Region::Center, Role::Button, "#0").rect();
+    let labels: Vec<(String, egui::Rect)> = common::nodes_in(&harness, Region::Center, Role::Label)
+        .into_iter()
+        .filter(|node| (node.rect().center().y - row.center().y).abs() < 2.0)
+        .map(|node| (node.value().unwrap_or_default(), node.rect()))
+        .collect();
+    let texts: Vec<&str> = labels.iter().map(|(text, _)| text.as_str()).collect();
+    assert_eq!(texts[..3], ["#0", dash_operands().as_str(), "d"]);
+    assert!(texts[3].starts_with("set dashed lines: "), "{texts:?}");
+    assert_eq!(texts.len(), 4, "{texts:?}");
+    let (operands, operator, note) = (labels[1].1, labels[2].1, labels[3].1);
+
+    // The note ends 14 points in from the row's right edge; the operator ends 24 points before
+    // it (4 of the note's slot, 16 of gap, 4 of the operator's own slot), and the operands start
+    // 52 points in and stop at least 8 short of the operator.
+    assert!(
+        (note.max.x - (row.max.x - 14.0)).abs() < 0.5,
+        "{note:?} in {row:?}"
+    );
+    assert!(
+        (operator.max.x - (note.min.x - 24.0)).abs() < 1.0,
+        "{operator:?} before {note:?}"
+    );
+    assert!(
+        (operands.min.x - (row.min.x + 52.0)).abs() < 0.5,
+        "{operands:?} in {row:?}"
+    );
+    assert!(
+        operands.max.x <= operator.min.x - 8.0 && operands.max.x > operator.min.x - 20.0,
+        "{operands:?} before {operator:?}"
+    );
+    // None of the three is selectable text: the pointer stays an arrow over each.
+    for rect in [operands, operator, note] {
+        assert_eq!(
+            cursor_over(&mut harness, rect.center()),
+            egui::CursorIcon::Default
+        );
+    }
+    // Smoke: without the note, the operator takes the room it left.
+    harness.state_mut().state.objects.explain = false;
+    harness.remove_cursor();
+    harness.run_steps(3);
+    let operator_alone = the(&harness, Region::Center, Role::Label, "d").rect();
+    assert!(
+        (operator_alone.max.x - (row.max.x - 18.0)).abs() < 1.0,
+        "{operator_alone:?} in {row:?}"
+    );
+}
+
+#[test]
+// Positions on a line are its edge plus whole points: exact by design.
+#[allow(clippy::float_cmp)]
+fn a_text_stream_numbers_its_lines_from_one_beside_the_text_and_cuts_a_long_one_at_the_edge() {
+    let mut harness = views_at(5);
+    // Three lines: two short ones and 80 words that cannot fit.
+    let shown = center(&harness);
+    let from = shown.iter().position(|t| t == "3 lines").expect("the line count");
+    let lines = &shown[from + 1..];
+    let long = "word ".repeat(80);
+    assert_eq!(lines, ["1", "first line", "2", "second line", "3", long.as_str()]);
+
+    // The numbers end 10 points before the text starts, which is 52 in from the row. (The
+    // dictionary above numbers its lines too.)
+    let number = common::named(&harness, Region::Center, Role::Label, "1")
+        .into_iter()
+        .map(|node| node.rect())
+        .max_by(|a, b| a.min.y.total_cmp(&b.min.y))
+        .expect("the number of the first line");
+    let text = label_rect(&harness, "first line");
+    assert_eq!(text.min.x - number.max.x, 10.0);
+    // The cut line stops 10 points before the right edge, where the count ends 14 before it.
+    let edge = label_rect(&harness, "3 lines").max.x + 14.0;
+    let long = label_rect(&harness, &long);
+    assert!(
+        long.max.x <= edge - 10.0 + 0.5 && long.max.x > edge - 20.0,
+        "{long:?} against {edge}"
+    );
+    // Every line is listed, so nothing says more are left out.
+    let notes: Vec<String> = common::all_label_texts(&harness)
+        .into_iter()
+        .filter(|t| t.ends_with(" more lines"))
+        .collect();
+    assert_eq!(notes, Vec::<String>::new());
+    // The text is not selectable: the pointer stays an arrow over it.
+    assert_eq!(
+        cursor_over(&mut harness, text.center()),
+        egui::CursorIcon::Default
+    );
+    // Smoke: the first line is level with its number.
+    assert!(
+        (text.center().y - number.center().y).abs() < 1.0,
+        "{text:?} {number:?}"
+    );
+}
+
+#[test]
+// Positions on a line are its top plus whole points: exact by design.
+#[allow(clippy::float_cmp)]
+fn a_folded_array_of_references_draws_each_once_and_the_fold_line_under_its_third_line() {
+    let mut harness = views_at(6);
+    // `/Refs` is line 2: 70 references, three lines of them, then the fold.
+    let links: Vec<String> = texts_in(&harness, Region::Center, Role::Link);
+    let refs = many_refs();
+    assert_eq!(links, refs[..links.len()]);
+    assert_eq!(links.len(), 36);
+    let more = format!("{} more values", refs.len() - links.len());
+    let fold = the(&harness, Region::Center, Role::Button, &more).rect();
+    // The line's number is centred on its first row; the fold line on the fourth line, with half
+    // of what the fold line is taller than a wrap line: 12 + 3 × 20 − 12 + 22 / 2.
+    let number = common::named(&harness, Region::Center, Role::Label, "2")
+        .into_iter()
+        .map(|node| node.rect())
+        .min_by(|a, b| a.min.x.total_cmp(&b.min.x))
+        .expect("the number of line 2");
+    assert_eq!(fold.center().y - number.center().y, 61.0);
+    // The whole value is one label, read out whole and not disabled.
+    let value = common::nodes_in(&harness, Region::Center, Role::Label)
+        .into_iter()
+        .find(|node| node.value().is_some_and(|v| v.starts_with("[10 0 R")))
+        .expect("the value of /Refs");
+    assert_eq!(
+        (value.value(), value.accesskit_node().is_disabled()),
+        (Some(format!("[{}]", refs.join(" "))), false)
+    );
+    // Only the lines in view are drawn: the numbers of lines 1 to 17 of 42, wherever a label of
+    // the window is.
+    let numbers: Vec<u32> = harness
+        .query_all_by_role(Role::Label)
+        .filter(|node| (370.0..400.0).contains(&node.rect().center().x))
+        .filter_map(|node| node.value()?.parse().ok())
+        .collect();
+    assert_eq!(numbers, (1..=17).collect::<Vec<u32>>());
+    // A plain value is not selectable text: the pointer stays an arrow over it.
+    let k1 = label_rect(&harness, "/K1 ");
+    assert_eq!(
+        cursor_over(&mut harness, k1.right_center() + egui::vec2(4.0, 0.0)),
+        egui::CursorIcon::Default
+    );
+    // Smoke: a reference of the value is a hand.
+    let first = the(&harness, Region::Center, Role::Link, "10 0 R").rect();
+    assert_eq!(
+        cursor_over(&mut harness, first.center()),
+        egui::CursorIcon::PointingHand
+    );
+}
+
+#[test]
+fn dragging_across_a_reference_selects_no_text_to_copy() {
+    // The page object: `/Parent 2 0 R` on a line of its own.
+    let mut harness = views_at(3);
+    let link = the(&harness, Region::Center, Role::Link, "2 0 R");
+    assert!(!link.accesskit_node().is_disabled());
+    let link = link.rect();
+
+    // Press left of the middle, drag to its right end, let go, and ask for a copy.
+    harness.hover_at(link.left_center() + egui::vec2(2.0, 0.0));
+    harness.drag_at(link.left_center() + egui::vec2(2.0, 0.0));
+    harness.run_steps(2);
+    harness.hover_at(link.right_center() - egui::vec2(2.0, 0.0));
+    harness.run_steps(2);
+    harness.drop_at(link.right_center() - egui::vec2(2.0, 0.0));
+    harness.run_steps(2);
+    harness.event(egui::Event::Copy);
+    harness.step();
+
+    let copied: Vec<String> = harness
+        .output()
+        .platform_output
+        .commands
+        .iter()
+        .filter_map(|command| match command {
+            egui::OutputCommand::CopyText(text) => Some(text.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(copied, Vec::<String>::new());
+    // Smoke: the drag did not follow the reference either.
+    assert_eq!(harness.state().state.selection.primary().cloned(), Some(obj(3)));
+}
+
+#[test]
+fn a_text_stream_cut_at_two_thousand_lines_says_in_view_how_many_more_it_has() {
+    use std::fmt::Write as _;
+
+    use pdfxray_fixtures::writer::{PdfVersion, PdfWriter, Trailer};
+    fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for shape in shapes {
+                    texts(shape, out);
+                }
+            }
+            egui::Shape::Text(text) => out.push(text.galley.text().to_owned()),
+            _ => {}
+        }
+    }
+    // A stream of 2,100 lines of text: the view lists 2,000 and says the rest.
+    let mut w = PdfWriter::new(PdfVersion::V1_7);
+    w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    w.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    w.object(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>");
+    let lines = (0..2100).fold(String::new(), |mut lines, n| {
+        writeln!(lines, "line {n}").unwrap();
+        lines
+    });
+    w.stream(4, "", lines.as_bytes());
+    w.finish_table(&Trailer::new(1)).unwrap();
+    let path = std::env::temp_dir().join("pdfxray-objects-long-text.pdf");
+    std::fs::write(&path, w.into_output().unwrap().bytes).unwrap();
+    let mut harness = app();
+    common::open_path(&mut harness, path);
+    click_rail(&mut harness, "Objects");
+    harness.state_mut().state.select(obj(4));
+    harness.run_steps(3);
+    let mut painted = Vec::new();
+    for clipped in &harness.output().shapes {
+        texts(&clipped.shape, &mut painted);
+    }
+
+    // The note is there for assistive tech; it must be on screen as well.
+    assert!(common::has_label(&harness, "… 100 more lines"));
+    painted.retain(|text| text.ends_with(" more lines"));
+    assert_eq!(painted, ["… 100 more lines"]);
+    // Smoke: the header counts every line of the stream.
+    assert!(center(&harness).contains(&"2,100 lines".to_owned()));
+}
+
+#[test]
+fn the_raw_bytes_are_not_selectable_text_and_a_far_highlight_is_scrolled_into_view() {
+    let mut harness = views_at(4);
+    the(&harness, Region::Center, Role::Button, "Raw bytes").click();
+    harness.run_steps(3);
+    // The first line of `4 0 obj`: its offset, its hex and its text, none selectable.
+    let start = doc(&harness).object_range(ObjRef::new(4, 0)).unwrap().start;
+    let address = format!("{start:08x}");
+    let first = label_rect(&harness, &address);
+    let mut line: Vec<(String, egui::Rect)> = common::nodes_in(&harness, Region::Center, Role::Label)
+        .into_iter()
+        .filter(|node| (node.rect().center().y - first.center().y).abs() < 1.0)
+        .map(|node| (node.value().unwrap_or_default(), node.rect()))
+        .collect();
+    line.sort_by(|a, b| a.1.min.x.total_cmp(&b.1.min.x));
+    let texts: Vec<&str> = line.iter().map(|(text, _)| text.as_str()).collect();
+    assert_eq!(
+        texts,
+        [
+            address.as_str(),
+            "34 20 30 20 6f 62 6a 0a  3c 3c 20 2f 4c 65 6e 67",
+            "4 0 obj.<< /Leng"
+        ]
+    );
+    for (_, rect) in line {
+        assert_eq!(
+            cursor_over(&mut harness, rect.center()),
+            egui::CursorIcon::Default
+        );
+    }
+
+    // A highlight in the middle of the file lies outside the object: the whole file is listed,
+    // scrolled so the highlighted line is a third of the way down the list.
+    let len = doc(&harness).bytes().len();
+    let far = len / 2 / 16 * 16;
+    harness.state_mut().state.show_bytes(far..far + 4);
+    harness.remove_cursor();
+    harness.run_steps(3);
+    let mut lines: Vec<(String, egui::Rect)> = common::nodes_in(&harness, Region::Center, Role::Label)
+        .into_iter()
+        .filter_map(|node| {
+            let text = node.value()?;
+            (text.len() == 8 && usize::from_str_radix(&text, 16).is_ok()).then(|| (text, node.rect()))
+        })
+        .collect();
+    lines.sort_by(|a, b| a.1.min.y.total_cmp(&b.1.min.y));
+    let at = lines
+        .iter()
+        .position(|(text, _)| *text == format!("{far:08x}"))
+        .unwrap_or_else(|| panic!("{far:08x} not in {lines:?}"));
+    assert!(
+        at > 0 && at < lines.len() / 2,
+        "line {at} of the {} in view",
+        lines.len()
+    );
+    // Smoke: the first line of the file is out of view.
+    assert!(common::named(&harness, Region::Center, Role::Label, "00000000").is_empty());
+}
+
+#[test]
+fn a_resource_row_past_the_first_of_its_category_opens_its_own_object() {
+    // resources-inheritance, page 1: fonts /F1 9, /F2 10, /F3 11; forms /Fm1 12, /Fm2 13.
+    let mut harness = app();
+    open_fixture(&mut harness, "resources-inheritance");
+    click_rail(&mut harness, "Objects");
+
+    let mut opened = Vec::new();
+    for name in ["/F2", "/Fm2", "/F3"] {
+        the(&harness, Region::Navigator, Role::Button, name).click();
+        harness.run_steps(3);
+        opened.push(harness.state().state.selection.primary().cloned());
+    }
+
+    assert_eq!(opened, [Some(obj(10)), Some(obj(13)), Some(obj(11))]);
+    // Smoke: the first row of a category opens its own object too.
+    the(&harness, Region::Navigator, Role::Button, "/Fm1").click();
+    harness.run_steps(3);
+    assert_eq!(harness.state().state.selection.primary().cloned(), Some(obj(12)));
+}
+
+#[test]
+// The three edges come from the same layout arithmetic: they are equal, not merely close.
+#[allow(clippy::float_cmp)]
+fn the_line_that_says_no_object_matches_and_its_button_line_up_with_the_heading() {
+    use pdfxray_app::navigator::CLEAR_FILTER_LABEL;
+    let mut harness = app();
+    open_fixture(&mut harness, "resources-inheritance");
+    click_rail(&mut harness, "Objects");
+
+    harness.state_mut().state.nav.filter = "zzq".to_owned();
+    harness.run_steps(3);
+
+    // The heading, the line under it and the button under that start 6 pt into their rows.
+    let left = |node: egui_kittest::Node<'_>| node.rect().min.x;
+    let heading = left(the(&harness, Region::Navigator, Role::Label, "ALL OBJECTS"));
+    let says = left(the(
+        &harness,
+        Region::Navigator,
+        Role::Label,
+        "No objects match “zzq”.",
+    ));
+    let clear = left(the(&harness, Region::Navigator, Role::Button, CLEAR_FILTER_LABEL));
+    assert_eq!([says, clear], [heading, heading]);
+    // Smoke: cleared, the list is back under the same heading.
+    the(&harness, Region::Navigator, Role::Button, CLEAR_FILTER_LABEL).click();
+    harness.run_steps(3);
+    assert_eq!(
+        left(the(&harness, Region::Navigator, Role::Label, "ALL OBJECTS")),
+        heading
+    );
+    assert!(!common::has_label(&harness, "No objects match “zzq”."));
+}

@@ -73,7 +73,7 @@ pub(super) fn ui(ui: &mut Ui, state: &mut AppState) {
         // Keep the row in the middle of what is visible; the area clamps at both ends.
         let centre = (ui.available_height() - tokens::ROW_H) / 2.0;
         // A row number is far below f32's precision limit.
-        let top = f32_from_usize(at).mul_add(tokens::ROW_H, -centre).max(0.0);
+        let top = f32_from_usize(at).mul_add(super::row_pitch(ui), -centre).max(0.0);
         scroll = scroll.vertical_scroll_offset(top);
     }
     scroll.show_rows(ui, tokens::ROW_H, order.len(), |ui, rows| {
@@ -123,5 +123,59 @@ mod tests {
         assert_eq!(what_width(1200.0) - what_width(1000.0), 200.0);
         // Smoke: a narrow drawer keeps the least it needs and the row is cut there.
         assert_eq!(what_width(400.0), WHAT_MIN_W);
+    }
+
+    /// `struct-rich` with a run of 100 failed checks on the document, each a row.
+    fn hundred_findings() -> AppState {
+        let mut state = AppState::default();
+        crate::test_support::install_fixture(&mut state, "struct-rich");
+        let doc = &state.document.as_ref().unwrap().doc;
+        doc.set_validation(&crate::drawer::tests::report(100));
+        state
+    }
+
+    /// The tab drawn in a frame 900 wide and `height` tall at the origin; before each of
+    /// `steps` the finding it names is selected from the lists. For each step, the top of the
+    /// selected row (the only one marked so) in the last of three frames.
+    fn selected_tops(state: &mut AppState, height: f32, steps: &[u32]) -> Vec<Option<f32>> {
+        use crate::drawer::tests::{context, frame, selected_top};
+        let ctx = context();
+        let size = egui::vec2(900.0, height);
+        let run = |state: &mut AppState| {
+            let _ = frame(&ctx, size, Vec::new(), |ui| super::ui(ui, state));
+            let _ = frame(&ctx, size, Vec::new(), |ui| super::ui(ui, state));
+            let (_, nodes, ()) = frame(&ctx, size, Vec::new(), |ui| super::ui(ui, state));
+            selected_top(&nodes, |_| true)
+        };
+        let _ = run(state);
+        steps
+            .iter()
+            .map(|&index| {
+                state.select_finding(index);
+                run(state)
+            })
+            .collect()
+    }
+
+    // `show_rows` lays rows out ROW_H and the item spacing apart, and the offset counts them the
+    // same way, so a row far down lands in the middle of the view.
+    // Row positions are whole points by design.
+    #[allow(clippy::float_cmp)]
+    #[test]
+    fn a_finding_picked_in_the_lists_is_scrolled_to_the_middle_of_the_table() {
+        // 100 rows, 28 tall and 32 apart (rows 0 and 1 measured unscrolled), in a view of
+        // 28 + 6 * 32 = 220: the middle row is 96 down.
+        let mut state = hundred_findings();
+        let tops = selected_tops(&mut state, 900.0, &[0, 1]);
+        let (top, pitch) = (tops[0].unwrap(), tops[1].unwrap() - tops[0].unwrap());
+        let view = tokens::ROW_H + 6.0 * pitch;
+
+        let tops = selected_tops(&mut state, top + view, &[60]);
+
+        assert_eq!(pitch, tokens::ROW_H + 4.0);
+        assert_eq!(tops, [Some(top + 3.0 * pitch)]);
+        // Smoke: the first finding needs no scrolling: it stays on top.
+        let tops = selected_tops(&mut hundred_findings(), top + view, &[0]);
+        assert_eq!(tops, [Some(top)]);
     }
 }

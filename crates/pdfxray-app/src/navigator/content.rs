@@ -293,3 +293,179 @@ fn bar(ui: &mut Ui, counts: [u32; 3]) {
 
 /// Corner radius of the coverage bar, in points.
 const BAR_RADIUS: u8 = 3;
+
+#[cfg(test)]
+mod tests {
+    use egui::{Color32, CornerRadius, Rect, Shape};
+    use egui_kittest::Harness;
+    use pdfxray_fixtures::{PdfVersion, PdfWriter, Trailer};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::test_support::fixture;
+
+    /// One page drawing `content` with Helvetica as `/F1`.
+    fn page_of(content: &[u8]) -> Document {
+        let mut w = PdfWriter::new(PdfVersion::V1_7);
+        w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        w.object(
+            2,
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>",
+        );
+        w.object(
+            3,
+            "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+        );
+        w.stream(4, "", content);
+        w.object(5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+        w.finish_table(&Trailer::new(1)).unwrap();
+        Document::from_bytes("page.pdf", w.into_output().unwrap().bytes).unwrap()
+    }
+
+    /// What the row of each operator of page 0 says at its right end, by operator.
+    fn right_ends(doc: &Document) -> Vec<(String, Vec<Annotation>)> {
+        let captured = doc.captured(0).unwrap();
+        let facts = PageFacts::new(captured, &[]);
+        captured
+            .ops
+            .iter()
+            .map(|op| (op.operator.clone(), facts.decor(op).right))
+            .collect()
+    }
+
+    fn text(s: &str) -> Annotation {
+        Annotation::Text(s.to_owned())
+    }
+
+    #[test]
+    fn shorten_keeps_text_of_the_limit_and_cuts_longer_text_to_it() {
+        assert_eq!(
+            [shorten("abcde", 5), shorten("abcdef", 5), shorten("ab", 5)],
+            ["abcde", "abcd…", "ab"]
+        );
+        // The ellipsis takes the place of a character: the result is never longer than `max`.
+        assert_eq!(shorten("é".repeat(40).as_str(), 30).chars().count(), 30);
+        // Smoke: a limit of one leaves the ellipsis only.
+        assert_eq!(shorten("abc", 1), "…");
+    }
+
+    #[test]
+    fn a_form_call_says_form_and_an_image_call_says_nothing() {
+        // images draws /Im1, then the form /Fm1, which draws /Im1 again.
+        let calls: Vec<(String, Vec<Annotation>)> = right_ends(&fixture("images"))
+            .into_iter()
+            .filter(|(operator, _)| operator == "Do")
+            .collect();
+
+        assert_eq!(
+            calls,
+            [
+                ("Do".to_owned(), Vec::new()),
+                ("Do".to_owned(), vec![text("Form")]),
+                ("Do".to_owned(), Vec::new()),
+            ]
+        );
+        // Smoke: every call of form-xobject-nesting is a form.
+        let nested = right_ends(&fixture("form-xobject-nesting"));
+        let forms: Vec<&Vec<Annotation>> = nested
+            .iter()
+            .filter(|(operator, _)| operator == "Do")
+            .map(|(_, right)| right)
+            .collect();
+        assert!(
+            !forms.is_empty() && forms.iter().all(|right| **right == [text("Form")]),
+            "{forms:?}"
+        );
+    }
+
+    #[test]
+    fn a_text_operator_counts_its_glyphs_in_the_singular_for_one() {
+        let doc = page_of(b"BT /F1 12 Tf 10 10 Td (A) Tj (BC) Tj () Tj ET");
+
+        let shown: Vec<(String, Vec<Annotation>)> = right_ends(&doc)
+            .into_iter()
+            .filter(|(operator, _)| operator == "Tj")
+            .collect();
+
+        assert_eq!(
+            shown,
+            [
+                ("Tj".to_owned(), vec![text("1 glyph")]),
+                ("Tj".to_owned(), vec![text("2 glyphs")]),
+                ("Tj".to_owned(), vec![text("0 glyphs")]),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_header_counts_one_operator_and_one_stream_in_the_singular() {
+        let mut state = AppState::default();
+        state.install(
+            page_of(b"0 0 m"),
+            std::path::Path::new("page.pdf"),
+            std::time::Duration::ZERO,
+            false,
+        );
+        assert_eq!(stats_text(&mut state).as_deref(), Some("1 op · 1 stream"));
+
+        // Smoke: minimal-one-page runs five operators from one stream.
+        let mut state = AppState::default();
+        crate::test_support::install_fixture(&mut state, "minimal-one-page");
+        assert_eq!(stats_text(&mut state).as_deref(), Some("5 ops · 1 stream"));
+    }
+
+    /// The rectangles `bar` paints for `counts`: (rect, corners, fill), the track first.
+    fn bar_parts(counts: [u32; 3]) -> Vec<(Rect, CornerRadius, Color32)> {
+        let mut harness = Harness::new_ui(move |ui| bar(ui, counts));
+        harness.run();
+        let rects: Vec<(Rect, CornerRadius, Color32)> = harness
+            .output()
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::Rect(rect) => Some((rect.rect, rect.corner_radius, rect.fill)),
+                _ => None,
+            })
+            .collect();
+        let track = rects
+            .iter()
+            .position(|(_, _, fill)| *fill == tokens::SURFACE_3)
+            .expect("the track");
+        rects[track..].to_vec()
+    }
+
+    #[test]
+    fn the_coverage_bar_rounds_the_outer_ends_of_its_first_and_last_parts_only() {
+        let parts = bar_parts([1, 0, 2]);
+
+        let track = parts[0].0;
+        let third = track.width() / 3.0;
+        let part = |from: f32, width: f32| {
+            Rect::from_min_size(
+                egui::pos2(track.min.x + from, track.min.y),
+                egui::vec2(width, 6.0),
+            )
+        };
+        let corners = |left: u8, right: u8| CornerRadius {
+            nw: left,
+            sw: left,
+            ne: right,
+            se: right,
+        };
+        // A count of one is a part like any other, and an empty part paints nothing.
+        assert_eq!(
+            parts,
+            [
+                (track, CornerRadius::same(BAR_RADIUS), tokens::SURFACE_3),
+                (part(0.0, third), corners(BAR_RADIUS, 0), tokens::KIND_TAG),
+                (part(third, 2.0 * third), corners(0, BAR_RADIUS), tokens::ERR),
+            ]
+        );
+        // Smoke: one part alone wears both ends.
+        let alone = bar_parts([0, 1, 0]);
+        assert_eq!(
+            alone[1..],
+            [(alone[0].0, CornerRadius::same(BAR_RADIUS), tokens::KIND_ARTIFACT)]
+        );
+    }
+}

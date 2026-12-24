@@ -764,6 +764,23 @@ mod tests {
     }
 
     #[test]
+    fn go_to_paint_order_of_an_element_ignores_the_operators_of_another_selected_node() {
+        // reading-order: the Figure (struct 11) first paints at op 17; op 16 is the `re` before it.
+        let mut state = AppState::default();
+        install_fixture(&mut state, "reading-order");
+        let figure = NodeId::StructElem(pdfxray_core::ObjRef::new(11, 0));
+        // The selection is op 16, so its operators are the ones the canvas holds.
+        state.select(NodeId::Op { page: 0, ix: 16 });
+        state.refresh_selection_ops();
+
+        assert_eq!(state.paint_order_start(&figure), Some(OpPosition::new(0, 17)));
+        // Smoke: once the Figure is the selection, the operators held are its own: still op 17.
+        state.select(figure.clone());
+        state.refresh_selection_ops();
+        assert_eq!(state.paint_order_start(&figure), Some(OpPosition::new(0, 17)));
+    }
+
+    #[test]
     fn page_start_and_end_go_to_the_edges_of_the_page_then_to_the_next_page() {
         // long-doc: 40 pages of 28 operators.
         let mut state = stepping("long-doc");

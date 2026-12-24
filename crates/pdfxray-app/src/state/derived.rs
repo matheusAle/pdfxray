@@ -379,3 +379,78 @@ impl AppState {
         self.derived.tags()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use pdfxray_fixtures::{PdfVersion, PdfWriter, Trailer};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::test_support::fixture;
+
+    /// Glyphs, images, paths, shadings and MCIDs `page` of fixture `name` paints.
+    fn counts(name: &str, page: PageIx) -> Option<(u32, u32, u32, u32, u32)> {
+        let stats = PageStats::of(&fixture(name), page)?;
+        Some((stats.text, stats.image, stats.path, stats.shading, stats.marked))
+    }
+
+    /// A tagged page whose elements are `roles` in order, under a `/RoleMap` that maps `Para`
+    /// and `Body` to `P`.
+    fn tagged(roles: &[&str]) -> Document {
+        let mut w = PdfWriter::new(PdfVersion::V1_7);
+        let kids: Vec<String> = (0..roles.len()).map(|n| format!("{} 0 R", n + 6)).collect();
+        w.object(
+            1,
+            "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R >>",
+        );
+        w.object(
+            2,
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>",
+        );
+        w.object(3, "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>");
+        w.stream(4, "", b"");
+        w.object(
+            5,
+            format!(
+                "<< /Type /StructTreeRoot /K [{}] /RoleMap << /Para /P /Body /P >> >>",
+                kids.join(" ")
+            ),
+        );
+        for (n, role) in roles.iter().enumerate() {
+            w.object(
+                u32::try_from(n + 6).unwrap(),
+                format!("<< /Type /StructElem /S /{role} /P 5 0 R >>"),
+            );
+        }
+        w.finish_table(&Trailer::new(1)).unwrap();
+        Document::from_bytes("tagged.pdf", w.into_output().unwrap().bytes).unwrap()
+    }
+
+    #[test]
+    fn page_stats_count_each_kind_of_paint() {
+        // "Hello pdfxray" in one Tj; two draws of one image and an inline image; nine fills,
+        // two strokes, two fill-and-strokes and one shading.
+        assert_eq!(counts("minimal-one-page", 0), Some((13, 0, 0, 0, 0)));
+        assert_eq!(counts("images", 0), Some((0, 3, 0, 0, 0)));
+        assert_eq!(counts("graphics-state", 0), Some((0, 0, 13, 1, 0)));
+        // Smoke: a page past the last has no statistics.
+        assert_eq!(counts("minimal-one-page", 1), None);
+    }
+
+    #[test]
+    fn the_role_map_lists_each_mapping_once_in_tree_order() {
+        // Para twice, Body once, both mapped to P; P itself is a standard type.
+        let doc = tagged(&["Para", "Body", "Para", "P"]);
+
+        let index = TagIndex::build(&doc);
+
+        let entry = |role: &str| RoleMapEntry {
+            role: role.to_owned(),
+            standard: "P".to_owned(),
+            namespace: None,
+        };
+        assert_eq!(index.role_map, [entry("Para"), entry("Body")]);
+        // Smoke: every element counts, mapped or not.
+        assert_eq!(index.elements, 4);
+    }
+}

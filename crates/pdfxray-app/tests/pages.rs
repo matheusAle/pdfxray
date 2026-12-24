@@ -637,3 +637,258 @@ fn right_click_on_a_thumbnail_and_on_a_box_row_lists_the_actions_of_the_page_and
         })
     );
 }
+
+/// Every shape of the last frame, groups flattened.
+fn shapes(harness: &Harness<'_, PdfxrayApp>) -> Vec<egui::Shape> {
+    fn flatten(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| flatten(shape, out)),
+            other => out.push(other.clone()),
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &harness.output().shapes {
+        flatten(&clipped.shape, &mut out);
+    }
+    out
+}
+
+/// The rectangles filled with `fill` in the last frame.
+fn filled(harness: &Harness<'_, PdfxrayApp>, fill: egui::Color32) -> Vec<egui::Rect> {
+    shapes(harness)
+        .into_iter()
+        .filter_map(|shape| match shape {
+            egui::Shape::Rect(rect) if rect.fill == fill => Some(rect.rect),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Rests the pointer on the strip and turns the wheel by `dx` points sideways.
+fn scroll_strip(harness: &mut Harness<'_, PdfxrayApp>, dx: f32) {
+    let first = the(harness, Region::Navigator, Role::Button, "Page 1").rect();
+    harness.hover_at(first.center());
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(dx, 0.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    // The pages that come into view are rendered on their thread: step until they are.
+    harness.run_steps(3);
+    wait_for_thumbnails(harness);
+}
+
+#[test]
+fn the_strip_follows_the_page_on_the_canvas_and_otherwise_stays_where_it_was_scrolled() {
+    // long-doc has 40 pages; the strip shows a handful at a time.
+    let mut harness = open_pages("long-doc");
+    assert_eq!(thumbnails(&harness)[0], "Page 1");
+
+    // Scrolled by hand, the strip stays: page 1 is out of sight.
+    scroll_strip(&mut harness, -400.0);
+    let scrolled = thumbnails(&harness);
+    assert!(!scrolled.contains(&"Page 1".to_owned()), "{scrolled:?}");
+
+    // Another page on the canvas brings its thumbnail into the strip, selected.
+    harness.state_mut().state.select(NodeId::Page(29));
+    // A render is on its way: step rather than wait for rest.
+    harness.run_steps(3);
+    wait_for_thumbnails(&mut harness);
+    let page_30 = the(&harness, Region::Navigator, Role::Button, "Page 30");
+    assert!(common::is_selected(&page_30));
+    // Smoke: the first pages are far behind.
+    assert!(!thumbnails(&harness).contains(&"Page 1".to_owned()));
+}
+
+#[test]
+fn thumbnails_box_rows_and_eyes_are_enabled_buttons() {
+    let harness = open_pages("page-boxes");
+
+    let disabled: Vec<(&str, bool)> = [
+        "Page 1",
+        "Page 2",
+        "MediaBox",
+        "TrimBox",
+        "Hide MediaBox",
+        "Hide ArtBox",
+    ]
+    .into_iter()
+    .map(|name| {
+        (
+            name,
+            the(&harness, Region::Navigator, Role::Button, name)
+                .accesskit_node()
+                .is_disabled(),
+        )
+    })
+    .collect();
+
+    assert_eq!(
+        disabled,
+        [
+            ("Page 1", false),
+            ("Page 2", false),
+            ("MediaBox", false),
+            ("TrimBox", false),
+            ("Hide MediaBox", false),
+            ("Hide ArtBox", false),
+        ]
+    );
+    // Smoke: the selected page's thumbnail says so.
+    assert!(common::is_selected(&the(
+        &harness,
+        Region::Navigator,
+        Role::Button,
+        "Page 1"
+    )));
+}
+
+#[test]
+fn a_thumbnail_keeps_the_proportions_of_its_page() {
+    // box-matrix: page 1 shows 600 x 792 pt, page 2 (turned 180) 360 x 260 pt.
+    let harness = open_pages("box-matrix");
+
+    let body = |name: &str, size: egui::Vec2| {
+        let slot = the(&harness, Region::Navigator, Role::Button, name).rect();
+        egui::Rect::from_center_size(egui::pos2(slot.center().x, slot.min.y + 28.0), size)
+    };
+    let tall = body("Page 1", egui::vec2(56.0 * 600.0 / 792.0, 56.0));
+    let wide = body("Page 2", egui::vec2(56.0, 56.0 * 260.0 / 360.0));
+    let white = filled(&harness, egui::Color32::WHITE);
+    let near =
+        |a: egui::Rect, b: egui::Rect| (a.min - b.min).length() < 0.01 && (a.max - b.max).length() < 0.01;
+
+    assert_eq!(
+        [
+            white.iter().filter(|r| near(**r, tall)).count(),
+            white.iter().filter(|r| near(**r, wide)).count(),
+        ],
+        [1, 1],
+        "{white:?}"
+    );
+}
+
+#[test]
+fn a_click_on_the_text_of_a_thumbnail_or_a_box_row_selects_it() {
+    let mut harness = open_pages("page-boxes");
+
+    // The page number under a thumbnail is part of it.
+    the(&harness, Region::Navigator, Role::Label, "2").click();
+    harness.run();
+    wait_for_render(&mut harness);
+    assert_eq!(harness.state().state.canvas.page, 1);
+
+    // The name, the corners and the provenance of a box row are part of the row.
+    let mut picked = Vec::new();
+    for (row, line) in [("MediaBox", 0), ("CropBox", 1), ("BleedBox", 2)] {
+        let rect = the(&harness, Region::Navigator, Role::Button, row).rect();
+        let labels: Vec<egui::Rect> = common::nodes_in(&harness, Region::Navigator, Role::Label)
+            .into_iter()
+            .map(|node| node.rect())
+            .filter(|label| rect.contains_rect(*label))
+            .collect();
+        assert_eq!(labels.len(), 3, "{row}: {labels:?}");
+        harness.hover_at(labels[line].center());
+        harness.drag_at(labels[line].center());
+        harness.drop_at(labels[line].center());
+        harness.run();
+        picked.push(harness.state().state.selection.primary().cloned());
+    }
+    let page_box = |kind| Some(NodeId::PageBox { page: 1, kind });
+    assert_eq!(
+        picked,
+        [
+            page_box(BoxKind::Media),
+            page_box(BoxKind::Crop),
+            page_box(BoxKind::Bleed)
+        ]
+    );
+}
+
+#[test]
+fn a_box_row_under_the_pointer_takes_the_hover_wash() {
+    let mut harness = open_pages("page-boxes");
+    let row = the(&harness, Region::Navigator, Role::Button, "TrimBox").rect();
+
+    // Left of the swatch: on the row, not on its eye or its text.
+    harness.hover_at(egui::pos2(row.min.x + 4.0, row.center().y));
+    harness.run();
+
+    let wash = row.shrink2(egui::vec2(0.0, 1.0));
+    assert_eq!(
+        filled(&harness, pdfxray_app::theme::tokens::SURFACE_2)
+            .into_iter()
+            .filter(|rect| *rect == wash)
+            .count(),
+        1
+    );
+    // Smoke: away from it, the wash is gone.
+    harness.hover_at(egui::pos2(row.min.x + 4.0, row.max.y + 200.0));
+    harness.run();
+    assert!(!filled(&harness, pdfxray_app::theme::tokens::SURFACE_2).contains(&wash));
+}
+
+#[test]
+fn the_corners_of_a_box_are_cut_before_its_eye() {
+    // box-matrix page 1 in millimetres: the corners are too long for the row.
+    let mut harness = open_pages("box-matrix");
+    harness.state_mut().state.unit = pdfxray_app::units::Unit::Mm;
+    harness.run();
+
+    let row = the(&harness, Region::Navigator, Role::Button, "MediaBox").rect();
+    let eye = the(&harness, Region::Navigator, Role::Button, "Hide MediaBox").rect();
+    let text_ends: Vec<f32> = common::nodes_in(&harness, Region::Navigator, Role::Label)
+        .into_iter()
+        .map(|node| node.rect())
+        .filter(|label| row.contains_rect(*label))
+        .map(|label| label.max.x)
+        .collect();
+
+    // 4 pt clear of the eye.
+    assert!(
+        text_ends.iter().all(|end| *end <= eye.min.x - 4.0 + 0.01),
+        "{text_ends:?} vs {eye:?}"
+    );
+    // Smoke: the corners do reach that far, cut.
+    assert!(
+        text_ends.iter().any(|end| *end > eye.min.x - 20.0),
+        "{text_ends:?} vs {eye:?}"
+    );
+}
+
+#[test]
+fn a_page_without_height_has_a_square_thumbnail() {
+    use pdfxray_fixtures::{PdfVersion, PdfWriter, Trailer};
+    // One page whose MediaBox is 100 pt wide and 0 pt tall.
+    let mut w = PdfWriter::new(PdfVersion::V1_7);
+    w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    w.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    w.object(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 0] >>");
+    w.finish_table(&Trailer::new(1)).unwrap();
+    let dir = std::env::temp_dir().join(format!("pdfxray-flat-page-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("flat.pdf");
+    std::fs::write(&path, w.into_output().unwrap().bytes).unwrap();
+    let mut harness = app();
+    common::open_path(&mut harness, path);
+    click_rail(&mut harness, "Pages");
+    wait_for_thumbnails(&mut harness);
+
+    let slot = the(&harness, Region::Navigator, Role::Button, "Page 1").rect();
+    let square = egui::Rect::from_center_size(
+        egui::pos2(slot.center().x, slot.min.y + 28.0),
+        egui::vec2(56.0, 56.0),
+    );
+    assert!(
+        filled(&harness, egui::Color32::WHITE).contains(&square),
+        "{slot:?}"
+    );
+    // Smoke: the page is the flat one.
+    assert_eq!(
+        texts_in(&harness, Region::Navigator, Role::Label)[1],
+        "1 page · 1 size"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

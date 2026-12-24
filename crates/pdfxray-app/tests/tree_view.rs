@@ -442,3 +442,76 @@ fn a_row_the_keyboard_is_on_shows_the_accent_ring_before_it_is_selected() {
     // Smoke: focusing did not select it.
     assert_eq!(harness.state().selected, None);
 }
+
+#[test]
+fn revealing_a_row_under_a_collapsed_root_opens_the_way_to_it() {
+    let mut model = TreeModel::new(small_tree());
+    // Every root closed: the way to `leaf 2` is closed at its only ancestor.
+    model.collapse_all();
+
+    let row = model.reveal(&id(2));
+
+    assert_eq!(row, Some(1));
+    assert_eq!(
+        model.visible_labels(),
+        ["root A", "  leaf 2", "  branch", "root B", "leaf 8"]
+    );
+    // Smoke: a row two levels down opens its branch too.
+    assert_eq!(model.reveal(&id(5)), Some(4));
+}
+
+#[test]
+fn a_fact_set_on_a_row_after_the_build_says_whether_the_row_is_there() {
+    use pdfxray_app::components::tree_row::Annotation;
+    let mut model = TreeModel::new(small_tree());
+    let score = || vec![Annotation::Text("98 %".to_owned())];
+
+    let found = model.set_right(&id(4), score(), Some("Visual score".to_owned()));
+    let missing = model.set_right(&id(99), score(), None);
+
+    assert_eq!((found, missing), (true, false));
+    // Smoke: the rows themselves are unchanged.
+    assert_eq!(model.visible_len(), 6);
+}
+
+/// One frame of `model` in a bare context with `events` as its input.
+fn one_frame(model: &mut TreeModel, events: Vec<egui::Event>) -> TreeOutput {
+    let ctx = egui::Context::default();
+    let mut out = TreeOutput::default();
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(400.0, 400.0),
+            )),
+            events,
+            ..egui::RawInput::default()
+        },
+        |ui| out = model.ui(ui, None, "test-tree"),
+    );
+    // No GPU takes the font atlas here.
+    output.textures_delta.clear();
+    out
+}
+
+#[test]
+fn a_new_tree_takes_no_arrow_keys_until_the_pointer_is_over_it_or_a_row_has_the_focus() {
+    let arrow = egui::Event::Key {
+        key: Key::ArrowDown,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+
+    // The pointer is nowhere, and no row was ever focused.
+    let away = one_frame(&mut TreeModel::new(small_tree()), vec![arrow.clone()]);
+    let over = one_frame(
+        &mut TreeModel::new(small_tree()),
+        vec![egui::Event::PointerMoved(egui::pos2(100.0, 10.0)), arrow],
+    );
+
+    assert_eq!(away.key_selected, None);
+    // Smoke: over the tree, ↓ without a selection goes to the first row.
+    assert_eq!(over.key_selected, Some(id(1)));
+}

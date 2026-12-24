@@ -381,4 +381,81 @@ mod tests {
         assert!(tokens::POPOVER_FILL.a() >= 0xF0, "{}", tokens::POPOVER_FILL.a());
         assert!(tooltip.shadow.blur < POPOVER_SHADOW.blur);
     }
+
+    #[test]
+    fn the_rounded_outline_has_seven_points_a_corner_and_a_radius_of_half_the_short_side_at_most() {
+        // 20 x 10: a radius of 100 is cut to 5, so the short sides are half circles.
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(20.0, 10.0));
+
+        let outline = rounded_outline(rect, 100.0);
+
+        let rounded = |p: Pos2| ((p.x * 1000.0).round() / 1000.0, (p.y * 1000.0).round() / 1000.0);
+        let ends: Vec<(f32, f32)> = [0, 6, 7, 13, 14, 20, 21, 27]
+            .into_iter()
+            .map(|at| rounded(outline[at]))
+            .collect();
+        assert_eq!(outline.len(), 28);
+        // Each corner's arc runs from one edge to the next, clockwise from the left edge's top.
+        assert_eq!(
+            ends,
+            [
+                (0.0, 5.0),
+                (5.0, 0.0),
+                (15.0, 0.0),
+                (20.0, 5.0),
+                (20.0, 5.0),
+                (15.0, 10.0),
+                (5.0, 10.0),
+                (0.0, 5.0)
+            ]
+        );
+        // Smoke: every point stays on the rectangle.
+        assert!(outline.iter().all(|p| rect.expand(1e-3).contains(*p)));
+    }
+
+    #[test]
+    fn the_gradient_is_a_fan_of_triangles_from_the_centre_around_the_outline() {
+        let mesh = gradient_mesh(Rect::from_min_size(pos2(0.0, 0.0), vec2(40.0, 20.0)), 4.0);
+
+        let triangles: Vec<[u32; 3]> = mesh.indices.chunks(3).map(|t| [t[0], t[1], t[2]]).collect();
+        // Vertex 0 is the centre, 1..=28 the outline; the last triangle closes on the first.
+        let around: Vec<[u32; 3]> = (1..=28u32)
+            .zip((2..=28).chain([1]))
+            .map(|(a, b)| [0, a, b])
+            .collect();
+        assert_eq!(triangles, around);
+        // Smoke: one vertex per outline point plus the centre.
+        assert_eq!(mesh.vertices.len(), 29);
+    }
+
+    #[test]
+    fn the_highlight_of_a_narrow_button_shrinks_to_its_middle() {
+        // 10 wide with a radius of 8: the highlight's inset stops at half the width.
+        let ctx = Context::default();
+        let rect = Rect::from_min_size(pos2(100.0, 50.0), vec2(10.0, 20.0));
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            primary_gradient(ui.painter(), rect, 8.0);
+        });
+        output.textures_delta.clear();
+
+        let lines: Vec<[Pos2; 2]> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::LineSegment { points, .. } => Some(*points),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines, [[pos2(105.0, 50.5), pos2(105.0, 50.5)]]);
+        // Smoke: on a wide button the highlight spans all but the corners.
+        let wide = Rect::from_min_size(pos2(0.0, 0.0), vec2(60.0, 20.0));
+        let mut output = ctx.run_ui(RawInput::default(), |ui| {
+            primary_gradient(ui.painter(), wide, 8.0);
+        });
+        output.textures_delta.clear();
+        assert!(output.shapes.iter().any(|clipped| matches!(
+            &clipped.shape,
+            Shape::LineSegment { points, .. } if *points == [pos2(8.0, 0.5), pos2(52.0, 0.5)]
+        )));
+    }
 }

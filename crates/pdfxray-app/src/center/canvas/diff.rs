@@ -945,3 +945,144 @@ fn pick(
         state.select_in(side, id);
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::float_cmp)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn a_page_only_one_side_has_names_the_page_by_number_pairs_it_with() {
+        assert_eq!(
+            nothing_to_compare(Some(2), None).as_deref(),
+            Some(
+                "Page 3 of A has no page in B it corresponds to, so there is nothing to compare it \
+                 with: it is shown alone. By number pairs it with page 3 of B."
+            )
+        );
+        // Smoke: a page both sides have compares.
+        assert_eq!(nothing_to_compare(Some(2), Some(4)), None);
+    }
+
+    #[test]
+    fn a_side_line_starts_at_its_side_and_one_without_a_place_follows_the_one_before() {
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .textures_delta
+            .clear();
+        let image = UiRect::from_min_size(Pos2::new(10.0, 30.0), vec2(400.0, 300.0));
+        // At 2 pixels per point, A's line starts 100 pixels in: 50 points.
+        let lines = [
+            SideLine {
+                text: stepped_label(Side::A, 0, 5),
+                x: 100.0,
+                stepped: true,
+            },
+            SideLine {
+                text: whole_label(Side::B),
+                x: f64::NAN,
+                stepped: false,
+            },
+        ];
+
+        let drawn = |ppp: f32| -> Vec<(f32, f32, String)> {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                draw_side_lines(ui, image, ppp, &lines);
+            });
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::Shape::Text(text) => {
+                        Some((text.pos.x, text.galley.size().x, text.galley.text().to_owned()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        let texts = drawn(2.0);
+        let a_width = texts[0].1;
+        assert_eq!(
+            texts
+                .iter()
+                .map(|(x, _, text)| (*x, text.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                (60.0, "A · stepped · 1 / 5"),
+                (60.0 + a_width + 16.0, "B · drawn whole"),
+            ]
+        );
+        // Smoke: at 1 pixel per point the same line starts 100 points in.
+        assert_eq!(drawn(1.0)[0].0, 110.0);
+    }
+
+    #[test]
+    fn a_click_on_either_corner_of_a_s_page_side_by_side_picks_on_a() {
+        let mut state = AppState::default();
+        crate::test_support::install_fixture(&mut state, "minimal-one-page");
+        let doc = Arc::clone(&state.document.as_ref().unwrap().doc);
+        let request = composite::Request {
+            mode: Mode::SideBySide,
+            scale: 1.0,
+            fit: Fit::Refuse,
+            registration: None,
+            comparator: composite::Comparator::same_engine(),
+            steps: Steps::NONE,
+        };
+        let both = composite::composite((&doc, 0), (&doc, 0), &request).unwrap();
+        let a = both.a.bounds;
+        let placed = Placed::Both(Box::new(both));
+        let mut picked_at = |x: f64, y: f64| {
+            state.drawer.hit_stack = None;
+            pick(
+                &mut state,
+                &placed,
+                Mode::SideBySide,
+                (Some(0), Some(0)),
+                PixelPoint::new(x, y),
+            );
+            state
+                .drawer
+                .hit_stack
+                .as_ref()
+                .map(|hits| (hits.side, hits.page, hits.point))
+        };
+
+        // The top-left and the bottom-right pixel of A's page are on A: its corners in page space.
+        assert_eq!(
+            [picked_at(a.x0, a.y0), picked_at(a.x1, a.y1)],
+            [
+                Some((Side::A, 0, pdfxray_core::Point::new(0.0, 100.0))),
+                Some((Side::A, 0, pdfxray_core::Point::new(200.0, 0.0)))
+            ]
+        );
+        // Smoke: the gutter between the pages picks nothing.
+        assert_eq!(picked_at(a.x1 + 1.0, a.y0), None);
+    }
+
+    #[test]
+    fn a_page_only_a_has_rings_the_nodes_selected_on_a() {
+        let mut state = AppState::default();
+        crate::test_support::install_fixture(&mut state, "tagged-simple");
+        let doc = Arc::clone(&state.document.as_ref().unwrap().doc);
+        let heading = state.tag_boxes(0)[0].clone();
+        state.select(heading.id.clone());
+        let to_pixel = pdfxray_render::page_transform(&doc, 0, 1.0).unwrap();
+
+        // A's page 1 alone (B has no page for it), the node selected on A.
+        assert_eq!(
+            selected_boxes(&state, &Placed::One(Side::A, to_pixel), (Some(0), None)),
+            [heading.rect]
+        );
+        // Smoke: B's page alone does not ring what was selected on A.
+        assert_eq!(
+            selected_boxes(&state, &Placed::One(Side::B, to_pixel), (None, Some(0))),
+            []
+        );
+    }
+}

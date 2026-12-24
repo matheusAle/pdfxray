@@ -402,6 +402,104 @@ mod tests {
 
     use super::*;
 
+    use pdfxray_core::validation::Locator;
+    use pdfxray_fixtures::{PdfVersion, PdfWriter, Trailer};
+
+    #[test]
+    fn marked_content_is_named_by_the_first_operator_in_it_that_paints() {
+        // struct-rich: MCID 0 (ops 0–6) shows its heading with the Tj at op 4, MCID 2 (ops
+        // 14–18) fills the figure with the f at op 17.
+        let doc = crate::test_support::fixture("struct-rich");
+        let mc = |mcid| NodeId::MarkedContent { page: 0, mcid };
+
+        assert_eq!(
+            [content_line(&doc, &mc(0)), content_line(&doc, &mc(2))],
+            [
+                Some("MCID 0 · Tj · page 1".to_owned()),
+                Some("MCID 2 · f · page 1".to_owned())
+            ]
+        );
+        // Smoke: an operator is named by its number and page.
+        assert_eq!(
+            content_line(&doc, &NodeId::Op { page: 0, ix: 4 }).as_deref(),
+            Some("op #4 Tj · page 1")
+        );
+    }
+
+    /// A finding of rule `rule` on `target`.
+    fn finding_on(rule: &str, target: NodeId) -> ValidationFinding {
+        ValidationFinding {
+            rule: rule.to_owned(),
+            description: "A requirement".to_owned(),
+            message: None,
+            context: String::new(),
+            target: Some(target),
+            tags: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_dictionary_of_fourteen_entries_is_shown_whole() {
+        // Object 5 is a dictionary of exactly MAX_CODE_LINES (14) entries, /K0 to /K13.
+        let entries: Vec<String> = (0..MAX_CODE_LINES).map(|n| format!("/K{n} {n}")).collect();
+        let mut w = PdfWriter::new(PdfVersion::V1_7);
+        w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        w.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        w.object(3, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>");
+        w.object(5, format!("<< {} >>", entries.join(" ")));
+        w.finish_table(&Trailer::new(1)).unwrap();
+        let doc = Document::from_bytes("fourteen.pdf", w.into_output().unwrap().bytes).unwrap();
+        let finding = finding_on(
+            "ISO 14289-1:2014 7.1-3",
+            NodeId::Object(pdfxray_core::ObjRef::new(5, 0)),
+        );
+
+        let lines: Vec<String> = code_sample(&doc, &finding)
+            .unwrap()
+            .into_iter()
+            .map(|line| line.text)
+            .collect();
+        let mut expected = vec!["5 0 obj".to_owned(), "<<".to_owned()];
+        expected.extend((0..MAX_CODE_LINES).map(|n| format!("  /K{n} {n}")));
+        expected.extend([">>".to_owned(), "endobj".to_owned()]);
+        assert_eq!(lines, expected);
+        // Smoke: the source of an operator's finding is not an object's.
+        let on_op = finding_on("ISO 14289-1:2014 7.1-3", NodeId::Op { page: 0, ix: 0 });
+        assert_eq!(code_sample(&doc, &on_op), None);
+    }
+
+    /// orphan-mcid validated: findings 0 and 2 break rule 7.1-3 on MCID 1, finding 1 breaks
+    /// 7.1-10 on the document.
+    fn validated() -> AppState {
+        let mut state = AppState::default();
+        crate::test_support::install_fixture(&mut state, "orphan-mcid");
+        let mcid = Locator::MarkedContent { page: 0, mcid: 1 };
+        let report = crate::test_support::report_of(&[
+            ("7.1-3", mcid.clone()),
+            ("7.1-10", Locator::Document),
+            ("7.1-3", mcid),
+        ]);
+        state.document.as_ref().unwrap().doc.set_validation(&report);
+        state
+    }
+
+    #[test]
+    fn the_line_under_a_finding_counts_it_among_the_findings_of_its_rule() {
+        let state = validated();
+        let line = |index| Shown::of(&state, index).unwrap().line;
+
+        assert_eq!(
+            [line(0), line(2), line(1)],
+            [
+                "PDF/UA-1 validation profile · rule 7.1-3 · 1 of 2",
+                "PDF/UA-1 validation profile · rule 7.1-3 · 2 of 2",
+                "PDF/UA-1 validation profile · rule 7.1-10 · 1 of 1",
+            ]
+        );
+        // Smoke: there is no finding 3.
+        assert!(Shown::of(&state, 3).is_none());
+    }
+
     #[test]
     fn the_context_is_cut_to_the_part_that_names_the_node() {
         assert_eq!(

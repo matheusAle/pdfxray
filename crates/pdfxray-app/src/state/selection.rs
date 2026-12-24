@@ -522,4 +522,76 @@ mod tests {
         assert!(!selection.stepped_in());
         assert!(!selection.shows_summary());
     }
+
+    fn obj(n: u32) -> NodeId {
+        NodeId::Object(ObjRef::new(n, 0))
+    }
+
+    #[test]
+    fn adding_to_a_fresh_selection_makes_the_first_node_the_primary_and_summarises_three() {
+        let mut state = AppState::default();
+
+        state.select_nodes(vec![elem(1), elem(2), elem(3)], Combine::Add);
+
+        assert_eq!(
+            (
+                state.selection.primary(),
+                state.selection.shows_summary(),
+                state.selection.stepped_in()
+            ),
+            (Some(&elem(1)), true, false)
+        );
+        // Smoke: adding more keeps the primary.
+        state.select_nodes(vec![elem(4)], Combine::Add);
+        assert_eq!(state.selection.primary(), Some(&elem(1)));
+    }
+
+    #[test]
+    fn stepping_into_a_node_that_is_not_selected_keeps_the_summary() {
+        let mut state = AppState::default();
+        state.select_nodes(vec![elem(1), elem(2), elem(3)], Combine::Replace);
+
+        state.step_into(&elem(9));
+
+        assert_eq!(
+            (
+                state.selection.primary(),
+                state.selection.shows_summary(),
+                state.canvas.reveal
+            ),
+            (Some(&elem(1)), true, None)
+        );
+        // Smoke: a selected node is stepped into and brought into view.
+        state.step_into(&elem(2));
+        assert_eq!(
+            (
+                state.selection.primary(),
+                state.selection.shows_summary(),
+                state.canvas.reveal
+            ),
+            (Some(&elem(2)), false, Some(Reveal::IntoView))
+        );
+    }
+
+    #[test]
+    fn deselecting_the_primary_visits_the_next_one_and_deselecting_another_visits_nothing() {
+        // Objects 1 and 2 selected, 1 the primary; only object 1 was visited.
+        let mut state = AppState::default();
+        state.select(obj(1));
+        state.select_additional(obj(2));
+
+        state.deselect(&obj(1));
+
+        assert_eq!(state.selection.nodes(), [obj(2)]);
+        assert_eq!(state.history.visited(), [obj(1), obj(2)]);
+        // Smoke: back on object 1 in the history, taking it out of a selection whose primary is
+        // object 2 leaves the history where it is.
+        state.select_additional(obj(1));
+        assert_eq!(state.history.back(), Some(obj(1)));
+        state.deselect(&obj(1));
+        assert_eq!(
+            (state.selection.nodes(), state.history.current()),
+            ([obj(2)].as_slice(), Some(&obj(1)))
+        );
+    }
 }

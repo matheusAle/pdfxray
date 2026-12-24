@@ -397,4 +397,41 @@ mod tests {
             "x 25.4  y 12.7 mm"
         );
     }
+
+    /// The rectangle `draw_selection` paints for `rect` once it has grown `grown` of the way in.
+    fn selection_drawn(rect: UiRect, color: Color32, grown: f32) -> Vec<(UiRect, Color32, Stroke)> {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            draw_selection(ui.painter(), rect, color, grown);
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Rect(r) => Some((r.rect, r.fill, r.stroke)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_selection_grows_in_from_94_percent_of_its_size_and_fades_in() {
+        let rect = UiRect::from_min_size(egui::pos2(0.0, 0.0), vec2(100.0, 50.0));
+        let color = Color32::from_rgb(0x5A, 0xA9, 0xFF);
+        let looks = |grown: f32, scale: f32| {
+            let color = color.gamma_multiply(grown);
+            vec![(
+                UiRect::from_center_size(rect.center(), rect.size() * scale),
+                color.gamma_multiply(0.12),
+                Stroke::new(2.0, color),
+            )]
+        };
+
+        // Half way in: 0.94 + 0.06 × 0.5 of its size, at half strength.
+        assert_eq!(selection_drawn(rect, color, 0.5), looks(0.5, 0.97));
+        assert_eq!(selection_drawn(rect, color, 0.0), looks(0.0, 0.94));
+        // Smoke: fully grown, it is the rectangle itself.
+        assert_eq!(selection_drawn(rect, color, 1.0), looks(1.0, 1.0));
+    }
 }

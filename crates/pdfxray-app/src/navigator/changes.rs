@@ -9,8 +9,9 @@
 use egui::{RichText, Ui};
 use pdfxray_core::NodeId;
 
-use super::{filter_words, no_match_in, thousands};
+use super::{filter_words, no_match_in};
 use crate::components::{ToolButton, tooltip};
+use crate::object_facts::thousands;
 use crate::state::{AppState, ChangeRow};
 use crate::theme::tokens;
 
@@ -134,4 +135,51 @@ pub fn notes(pairing: &pdfxray_core::diff::Pairing) -> Vec<String> {
             ),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::time::Duration;
+
+    use pdfxray_core::Document;
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::test_support::wait_until;
+
+    /// `a` compared with `b`, once the pairing thread has answered.
+    fn compared(a: &Path, b: &Path) -> AppState {
+        let mut state = AppState::default();
+        state.install(Document::open(a).unwrap(), a, Duration::ZERO, false);
+        state.install_b(Document::open(b).unwrap(), b, Duration::ZERO);
+        let ctx = egui::Context::default();
+        wait_until(|| {
+            state.poll_diff(&ctx);
+            state.diff.as_ref().and_then(|d| d.pairing()).map(|_| ())
+        });
+        state
+    }
+
+    /// The header's count for fixture pair `name`, A against B and B against A.
+    fn counts(name: &str) -> [Option<String>; 2] {
+        let (a, b) = pdfxray_fixtures::pairs::pair(name);
+        [header_text(&compared(&a, &b)), header_text(&compared(&b, &a))]
+    }
+
+    #[test]
+    fn the_header_adds_up_modified_moved_added_and_removed() {
+        let some = |s: &str| Some(s.to_owned());
+
+        // insert-page: B adds two elements, so B against A removes them.
+        assert_eq!(counts("insert-page"), [some("2 changes"), some("2 changes")]);
+        // reorder-tags: one element moved; change-heading-level: one modified.
+        assert_eq!(counts("reorder-tags"), [some("1 change"), some("1 change")]);
+        assert_eq!(
+            counts("change-heading-level"),
+            [some("1 change"), some("1 change")]
+        );
+        // Smoke: without a comparison there is no count.
+        assert_eq!(header_text(&AppState::default()), None);
+    }
 }

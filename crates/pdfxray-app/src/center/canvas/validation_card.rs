@@ -24,7 +24,7 @@ pub(super) fn show(column: &mut Column, state: &AppState) {
         return;
     };
     let failed = state.failed_on_page(state.canvas.page);
-    let passed = crate::navigator::thousands(usize::try_from(run.checks_passed).unwrap_or(usize::MAX));
+    let passed = crate::object_facts::thousands(usize::try_from(run.checks_passed).unwrap_or(usize::MAX));
     column.card(&Card::new(TITLE), |ui| {
         title(ui, TITLE);
         row(ui, tokens::ERR, &failed_text(failed), tokens::TEXT_2);

@@ -294,9 +294,8 @@ pub(super) fn ui(ui: &mut Ui, state: &mut AppState) {
     if seen.as_ref().is_none_or(|seen| seen.key != key)
         && let Some(at) = selected_line
     {
-        // Line numbers are far below f32's exact integer range. A line is its height and the
-        // space the list leaves between lines.
-        let top = f32_from_usize(at) * (tokens::ROW_H + ui.spacing().item_spacing.y);
+        // Line numbers are far below f32's exact integer range.
+        let top = f32_from_usize(at) * super::row_pitch(ui);
         let (offset, view) = seen
             .as_ref()
             .map_or((0.0, ui.available_height()), |seen| (seen.offset, seen.view));
@@ -694,5 +693,450 @@ mod tests {
             "Item 3 (not announced: hidden by Alt on Sect): P · Revenue grew in every region."
         );
         assert_eq!(page_name(0), "Page 1");
+    }
+
+    #[test]
+    fn a_cell_names_three_headers_and_counts_the_ones_after() {
+        // Cell 4 of the table is read with two headers, Q1 and North; copies of Q1 make three and
+        // four.
+        let mut table = data("table-scope-pdf2", SpeechPreset::Structure);
+        let with_headers = |table: &mut SpeechData, count: usize| {
+            let cell = table.order.items[4].cell.as_mut().unwrap();
+            while cell.headers.len() < count {
+                cell.headers.push(cell.headers[0].clone());
+            }
+            flags(table, &table.order.items[4])
+        };
+
+        assert_eq!(
+            with_headers(&mut table, 3),
+            ["header: Q1", "header: North", "header: Q1"]
+        );
+        // Smoke: a fourth header is counted, not named.
+        assert_eq!(
+            with_headers(&mut table, 4),
+            ["header: Q1", "header: North", "header: Q1", "+1"]
+        );
+    }
+
+    #[test]
+    fn a_header_name_of_exactly_the_chip_length_is_kept_whole() {
+        let eighteen = "Revenue per region";
+
+        assert_eq!(eighteen.chars().count(), HEADER_CHARS);
+        assert_eq!(shorten(eighteen, HEADER_CHARS), eighteen);
+        // Smoke: one more character and it is cut.
+        assert_eq!(
+            shorten("Revenue per regions", HEADER_CHARS),
+            "Revenue per region…"
+        );
+    }
+
+    #[test]
+    fn a_reader_that_announces_nothing_has_no_lines() {
+        let mut empty = data("speech-artifacts", SpeechPreset::Structure);
+        empty.order.items.clear();
+
+        assert_eq!(lines(&empty, true), []);
+        // Smoke: the same reading with its items has lines.
+        let full = data("speech-artifacts", SpeechPreset::Structure);
+        assert_eq!(lines(&full, false).len(), 3);
+    }
+
+    /// A text `item_row` drew: what it says, its colour, whether it was cut, and its extent.
+    #[derive(Debug)]
+    struct Drawn {
+        text: String,
+        color: egui::Color32,
+        cut: bool,
+        rect: Rect,
+    }
+
+    /// A chip `item_row` drew: its fill, its outline's colour and its rect.
+    type ChipDrawn = (egui::Color32, egui::Color32, Rect);
+
+    /// What `item_row` paints for `item` in a row `width` wide at the origin: its texts, its
+    /// filled or outlined chips (fill, stroke colour, rect), and the row's accessible description.
+    fn painted_row(
+        data: &SpeechData,
+        item: &SpeechItem,
+        width: f32,
+    ) -> (Vec<Drawn>, Vec<ChipDrawn>, Option<String>) {
+        let mut name = String::new();
+        let (shapes, nodes) = crate::drawer::tests::drawn(&mut AppState::default(), width, None, |ui, _| {
+            name = row_name(data, item);
+            let _ = item_row(ui, data, item, false);
+        });
+        let mut texts = Vec::new();
+        let mut chips = Vec::new();
+        for shape in &shapes {
+            match shape {
+                egui::Shape::Text(text) => texts.push(Drawn {
+                    text: text.galley.text().to_owned(),
+                    color: text
+                        .override_text_color
+                        .unwrap_or(text.galley.job.sections[0].format.color),
+                    cut: text.galley.elided,
+                    rect: text.galley.rect.translate(text.pos.to_vec2()),
+                }),
+                egui::Shape::Rect(rect) => chips.push((rect.fill, rect.stroke.color, rect.rect)),
+                _ => {}
+            }
+        }
+        let description = nodes
+            .iter()
+            .find(|node| node.label() == Some(name.as_str()))
+            .and_then(|node| node.description().map(str::to_owned));
+        (texts, chips, description)
+    }
+
+    /// The announced text is the text drawn right of the role chip.
+    fn announced(texts: &[Drawn]) -> &Drawn {
+        texts
+            .iter()
+            .find(|t| t.rect.min.x == PAD + NUMBER_W + CHIP_W + 4.0)
+            .unwrap()
+    }
+
+    /// An item of `speech-link-objr` with a long text and four flags: `Alt`, `also ActualText`,
+    /// the link and `invisible`.
+    fn flagged() -> (SpeechData, SpeechItem) {
+        let links = data("speech-link-objr", SpeechPreset::Structure);
+        let mut item = links.order.items[1].clone();
+        item.text = "Annual report: https://example.com/an-address-without-a-single-space-in-it".to_owned();
+        item.substituted_by = Some(Substitution::Alt);
+        item.also_actual_text = Some("Report".to_owned());
+        item.invisible = true;
+        (links, item)
+    }
+
+    #[test]
+    fn the_flags_that_fit_sit_at_the_right_end_and_a_plus_chip_names_the_rest() {
+        // A row 600 wide leaves the chips 600 - 8 - 118 - 140 = 334. The chips, a small mono
+        // glyph 6 wide and 12 of padding, are Alt 30, also ActualText 102, the link 210 and
+        // invisible 66: the link and invisible fit with the `+n` chip (26), the first two do not.
+        let (links, item) = flagged();
+        let (texts, chips, description) = painted_row(&links, &item, 600.0);
+        let link = "link → https://example.com/report";
+        let at = |text: &str| texts.iter().find(|t| t.text == text).unwrap().rect;
+        let chip_of = |text: &str| {
+            let galley = at(text);
+            chips
+                .iter()
+                .find(|(_, _, rect)| rect.contains_rect(galley))
+                .unwrap()
+                .2
+        };
+
+        // The `+2` chip, then the link and invisible, FLAG_GAP apart and ending PAD inside.
+        let more = chip_of("+2");
+        let (link_chip, invisible) = (chip_of(link), chip_of("invisible"));
+        assert_eq!(
+            [more, link_chip, invisible].map(|r| (r.min.x, r.max.x)),
+            [
+                (link_chip.min.x - FLAG_GAP - MORE_W, link_chip.min.x - FLAG_GAP),
+                (
+                    invisible.min.x - FLAG_GAP - link_chip.width(),
+                    invisible.min.x - FLAG_GAP
+                ),
+                (600.0 - PAD - invisible.width(), 600.0 - PAD),
+            ]
+        );
+        assert_eq!(description.as_deref(), Some("Alt\nalso ActualText"));
+        // The text is cut within a glyph of 6 short of the `+2` chip.
+        let text = announced(&texts);
+        assert!(text.cut, "{text:?}");
+        let edge = more.min.x - FLAG_GAP - 6.0;
+        assert!(
+            text.rect.max.x <= edge + 0.01 && text.rect.max.x > edge - 9.0,
+            "{text:?} vs {edge}"
+        );
+        // Smoke: a row with room for every chip has no `+n` chip and no description.
+        let (wide, _, description) = painted_row(&links, &item, 2000.0);
+        assert!(
+            ["Alt", "also ActualText", link, "invisible"]
+                .iter()
+                .all(|chip| wide.iter().any(|t| t.text == *chip)),
+            "{wide:?}"
+        );
+        assert!(!wide.iter().any(|t| t.text.starts_with('+')), "{wide:?}");
+        assert_eq!(description, None);
+    }
+
+    /// The chips of a row, left to right: the texts right of the announced one.
+    fn chip_texts(texts: &[Drawn]) -> Vec<&str> {
+        let end = announced(texts).rect.max.x;
+        let mut chips: Vec<&Drawn> = texts.iter().filter(|t| t.rect.min.x > end).collect();
+        chips.sort_by(|a, b| a.rect.min.x.total_cmp(&b.rect.min.x));
+        chips.into_iter().map(|t| t.text.as_str()).collect()
+    }
+
+    #[test]
+    fn one_flag_left_out_is_a_plus_one_chip_and_the_rows_description() {
+        // A row 684 wide leaves the chips 418, 2 short of all four (420, gaps included): Alt
+        // alone is left out.
+        let (links, item) = flagged();
+
+        let (texts, _, description) = painted_row(&links, &item, 684.0);
+
+        assert_eq!(
+            chip_texts(&texts),
+            [
+                "+1",
+                "also ActualText",
+                "link → https://example.com/report",
+                "invisible"
+            ]
+        );
+        assert_eq!(description.as_deref(), Some("Alt"));
+        // Smoke: 460 wide leaves 194, where invisible (66) alone fits with the `+n` chip.
+        let (texts, _, description) = painted_row(&links, &item, 460.0);
+        assert_eq!(chip_texts(&texts), ["+3", "invisible"]);
+        assert_eq!(
+            description.as_deref(),
+            Some("Alt\nalso ActualText\nlink → https://example.com/report")
+        );
+    }
+
+    #[test]
+    fn a_skipped_items_reason_is_an_outlined_chip_and_its_text_is_dim() {
+        // A Private item substituted by Alt: an Alt chip, then the reason.
+        let alt = data("speech-alt-hides", SpeechPreset::Structure);
+        let mut item = alt.order.items[1].clone();
+        item.skipped = Some(SkipReason::Private);
+
+        let (texts, chips, _) = painted_row(&alt, &item, 900.0);
+
+        let chip_of = |text: &str| {
+            let galley = texts.iter().find(|t| t.text == text).unwrap().rect;
+            chips
+                .iter()
+                .find(|(_, _, rect)| rect.contains_rect(galley))
+                .map(|(fill, stroke, _)| (*fill, *stroke))
+                .unwrap()
+        };
+        assert_eq!(
+            [chip_of("Alt"), chip_of("Private")],
+            [
+                (tokens::SURFACE_3, egui::Color32::TRANSPARENT),
+                (egui::Color32::TRANSPARENT, tokens::BORDER_STRONG)
+            ]
+        );
+        assert_eq!(
+            (announced(&texts).text.as_str(), announced(&texts).color),
+            ("Summary of results", tokens::TEXT_3)
+        );
+        // Smoke: announced, the text is bright; announced without a text, it is dim again.
+        item.skipped = None;
+        let (texts, ..) = painted_row(&alt, &item, 900.0);
+        assert_eq!(announced(&texts).color, tokens::TEXT);
+        item.text.clear();
+        let (texts, ..) = painted_row(&alt, &item, 900.0);
+        assert_eq!(
+            (announced(&texts).text.as_str(), announced(&texts).color),
+            (NO_NAME, tokens::TEXT_3)
+        );
+    }
+
+    #[test]
+    fn a_long_role_is_cut_inside_its_chip() {
+        // A role of several words, far wider than the chip's text room of CHIP_W - 14.
+        let alt = data("speech-alt-hides", SpeechPreset::Structure);
+        let mut item = alt.order.items[0].clone();
+        item.role = Some("Table Header Cell Of A Kind".to_owned());
+
+        let (texts, ..) = painted_row(&alt, &item, 900.0);
+
+        let role = texts
+            .iter()
+            .find(|t| t.text == "Table Header Cell Of A Kind")
+            .unwrap();
+        let (left, right) = (PAD + NUMBER_W + 5.0, PAD + NUMBER_W + 5.0 + CHIP_W - 14.0);
+        assert!(role.cut, "{role:?}");
+        assert!(
+            (role.rect.min.x - left).abs() < 0.01
+                && role.rect.max.x <= right + 0.01
+                && role.rect.max.x > right - 9.0,
+            "{role:?} in {left}..{right}"
+        );
+        // Smoke: a short role is whole.
+        item.role = Some("P".to_owned());
+        let (texts, ..) = painted_row(&alt, &item, 900.0);
+        assert!(texts.iter().any(|t| t.text == "P" && !t.cut), "{texts:?}");
+    }
+
+    #[test]
+    fn rows_and_page_separators_are_enabled_for_assistive_tech() {
+        // Item 2 of `speech-alt-hides`, selected, after the separator of page 1.
+        let alt = data("speech-alt-hides", SpeechPreset::Structure);
+        let item = alt.order.items[1].clone();
+        let mut state = AppState::default();
+
+        let (_, nodes) = crate::drawer::tests::drawn(&mut state, 900.0, None, |ui, _| {
+            separator(ui, 0);
+            let _ = item_row(ui, &alt, &item, true);
+        });
+
+        let access = |role| {
+            crate::drawer::tests::named(&nodes, role)
+                .into_iter()
+                .map(|(name, node)| (name, node.is_disabled(), node.toggled()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            access(egui::accesskit::Role::Heading),
+            [("Page 1".to_owned(), false, None)]
+        );
+        assert_eq!(
+            access(egui::accesskit::Role::Button),
+            [(
+                "Item 2: Sect · Summary of results · Alt".to_owned(),
+                false,
+                Some(egui::accesskit::Toggled::True)
+            )]
+        );
+    }
+
+    /// `long-doc` open, and the lines of its transcript under the spec reader.
+    fn long_doc() -> (AppState, Vec<Line>) {
+        let mut state = AppState::default();
+        crate::test_support::install_fixture(&mut state, "long-doc");
+        let data = state.speech(SpeechPreset::Structure).unwrap();
+        let lines = lines(&data, false);
+        (state, lines)
+    }
+
+    /// What happens before a few frames of the transcript run.
+    #[derive(Debug, Clone, Copy)]
+    enum Step {
+        /// The node of the item on this line of the transcript is selected.
+        Select(usize),
+        /// The pointer rests in the middle of the list and the wheel moves it by this much.
+        Wheel(f32),
+    }
+
+    /// The tab drawn in a frame 900 wide and `height` tall at the origin, over `steps`. For each
+    /// step, the top of the selected row in the last of three frames.
+    fn tops_over(state: &mut AppState, lines: &[Line], height: f32, steps: &[Step]) -> Vec<Option<f32>> {
+        use crate::drawer::tests::{context, frame, selected_top};
+        let ctx = context();
+        let is_item =
+            |node: &egui::accesskit::Node| node.label().is_some_and(|name| name.starts_with("Item "));
+        let size = vec2(900.0, height);
+        let run = |state: &mut AppState, events: Vec<egui::Event>| {
+            let _ = frame(&ctx, size, events, |ui| super::ui(ui, state));
+            let _ = frame(&ctx, size, Vec::new(), |ui| super::ui(ui, state));
+            let (_, nodes, ()) = frame(&ctx, size, Vec::new(), |ui| super::ui(ui, state));
+            selected_top(&nodes, is_item)
+        };
+        let _ = run(state, Vec::new());
+        let data = state.speech(SpeechPreset::Structure).unwrap();
+        steps
+            .iter()
+            .map(|step| match *step {
+                Step::Select(line) => {
+                    let Line::Item(at) = lines[line] else {
+                        panic!("line {line} is a page's separator");
+                    };
+                    state.select(data.order.items[at].node.clone());
+                    run(state, Vec::new())
+                }
+                Step::Wheel(dy) => {
+                    let events = vec![
+                        egui::Event::PointerMoved(pos2(450.0, height - 40.0)),
+                        egui::Event::MouseWheel {
+                            unit: egui::MouseWheelUnit::Point,
+                            delta: vec2(0.0, dy),
+                            phase: egui::TouchPhase::Move,
+                            source: egui::MouseWheelSource::Wheel,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ];
+                    run(state, events)
+                }
+            })
+            .collect()
+    }
+
+    /// [`tops_over`] selecting the item on each line of `steps` in turn.
+    fn selected_tops(state: &mut AppState, lines: &[Line], height: f32, steps: &[usize]) -> Vec<Option<f32>> {
+        let steps: Vec<Step> = steps.iter().map(|&line| Step::Select(line)).collect();
+        tops_over(state, lines, height, &steps)
+    }
+
+    /// Where the transcript's lines start, and how far apart they are: the tops of lines 1 and
+    /// 2 (the first two items, after page 1's separator) while nothing is scrolled.
+    fn transcript_lines(state: &mut AppState, lines: &[Line]) -> (f32, f32) {
+        let tops = selected_tops(state, lines, 2000.0, &[1, 2]);
+        let pitch = tops[1].unwrap() - tops[0].unwrap();
+        (tops[0].unwrap() - pitch, pitch)
+    }
+
+    // Row positions are whole points by design.
+    #[allow(clippy::float_cmp)]
+    #[test]
+    fn an_item_selected_out_of_view_is_scrolled_to_the_middle_and_one_in_view_stays() {
+        // Lines 28 tall and 32 apart in a view of 28 + 6 * 32 = 220: seven lines, the middle
+        // one 96 down. Every fifth line is a page's separator. Line 31 is far below and comes to
+        // the middle (the list scrolled by 28 lines); then line 28, now the top one, and line 34,
+        // now the bottom one, stay.
+        let (mut state, lines) = long_doc();
+        let (top, pitch) = transcript_lines(&mut state, &lines);
+        let view = tokens::ROW_H + 6.0 * pitch;
+
+        let tops = selected_tops(&mut state, &lines, top + view, &[31, 28, 34]);
+
+        assert_eq!(pitch, tokens::ROW_H + 4.0);
+        assert_eq!(
+            tops,
+            [Some(top + 3.0 * pitch), Some(top), Some(top + 6.0 * pitch)]
+        );
+        // Smoke: back to the first item, the list scrolls to its start.
+        let tops = selected_tops(&mut long_doc().0, &lines, top + view, &[31, 1]);
+        assert_eq!(tops, [Some(top + 3.0 * pitch), Some(top + pitch)]);
+    }
+
+    #[test]
+    fn an_item_just_out_of_view_or_just_in_it_is_scrolled_only_when_out() {
+        // Lines 0 to 6 fill the view of 220 exactly; line 7 starts past its end.
+        let (mut state, lines) = long_doc();
+        let (top, pitch) = transcript_lines(&mut state, &lines);
+        let view = tokens::ROW_H + 6.0 * pitch;
+
+        let in_view = selected_tops(&mut long_doc().0, &lines, top + view, &[6]);
+        let below = selected_tops(&mut long_doc().0, &lines, top + view, &[7]);
+
+        assert_eq!(
+            [in_view, below],
+            [[Some(top + 6.0 * pitch)], [Some(top + 3.0 * pitch)]]
+        );
+    }
+
+    #[test]
+    fn once_it_has_followed_the_selection_the_transcript_scrolls_where_the_user_takes_it() {
+        // Line 31 is brought to the middle of the view of 220; then the wheel moves the list
+        // down by 400, and the selected row goes with it, out of view: the transcript does not
+        // pull it back.
+        let (mut state, lines) = long_doc();
+        let (top, pitch) = transcript_lines(&mut state, &lines);
+        let view = tokens::ROW_H + 6.0 * pitch;
+        let middle = top + 3.0 * pitch;
+
+        let tops = tops_over(
+            &mut long_doc().0,
+            &lines,
+            top + view,
+            &[Step::Select(31), Step::Wheel(400.0)],
+        );
+
+        assert_eq!(tops, [Some(middle), None]);
+        // Smoke: without the wheel it stays in the middle.
+        let tops = tops_over(
+            &mut long_doc().0,
+            &lines,
+            top + view,
+            &[Step::Select(31), Step::Wheel(0.0)],
+        );
+        assert_eq!(tops, [Some(middle), Some(middle)]);
     }
 }

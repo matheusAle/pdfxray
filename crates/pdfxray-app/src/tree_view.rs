@@ -613,4 +613,25 @@ mod tests {
         // Smoke: any other code shows its last word.
         assert_eq!(badge_word("mcid-orphan"), "orphan");
     }
+
+    #[test]
+    fn a_row_wholly_in_the_viewport_is_not_scrolled_to_and_one_cut_off_is_centred() {
+        // Rows of 28 pt, 32 pt apart; nothing scrolled yet.
+        let model = TreeModel::new(Vec::new());
+        let scroll = |row, viewport| model.scroll_for(row, viewport, 32.0);
+
+        // The first row, at the very top.
+        assert_eq!(scroll(0, 100.0), None);
+        // Row 2 (64 to 92) ends exactly at the bottom of a 92 pt viewport.
+        assert_eq!(scroll(2, 92.0), None);
+        // Row 3 (96 to 124) is cut off by a 100 pt viewport: centred, 96 - (100 - 28) / 2.
+        assert_eq!(scroll(3, 100.0), Some(60.0));
+        assert_eq!(scroll(2, 91.0), Some(64.0 - (91.0 - 28.0) / 2.0));
+        // Smoke: scrolled past the first row, it comes back to the top.
+        let scrolled = TreeModel {
+            offset: 64.0,
+            ..TreeModel::new(Vec::new())
+        };
+        assert_eq!(scrolled.scroll_for(0, 100.0, 32.0), Some(0.0));
+    }
 }

@@ -277,6 +277,130 @@ mod tests {
     }
 
     #[test]
+    fn a_step_a_hair_above_a_nice_number_takes_that_number() {
+        // 2.000000002 × (1 − 1e-9) is 2.0 exactly: the edge of the slack the comparison allows.
+        assert_eq!(nice_step(2.000_000_002), 2.0);
+        // Smoke: past the slack, the next nice number.
+        assert_eq!(nice_step(2.000_000_01), 5.0);
+    }
+
+    #[test]
+    fn a_ruler_that_does_not_start_at_0_places_its_ticks_from_its_own_start() {
+        // Values 120..220 over screen 0..100: a step of 100, ticks every 50 from 150.
+        let t = ticks(0.0, 100.0, 120.0, 220.0, &Lengths::new(Unit::Pt, 1.0));
+
+        assert_eq!(
+            t,
+            [
+                Tick {
+                    pos: 30.0,
+                    label: None
+                },
+                Tick {
+                    pos: 80.0,
+                    label: Some("200".to_owned())
+                },
+            ]
+        );
+        // Smoke: the same values from 0 start at the ruler's start.
+        let from_zero = ticks(0.0, 100.0, 0.0, 100.0, &Lengths::new(Unit::Pt, 1.0));
+        assert_eq!(from_zero.first().map(|t| t.pos), Some(0.0));
+    }
+
+    #[test]
+    fn a_ruler_one_point_long_still_has_its_origin_tick() {
+        let lengths = Lengths::new(Unit::Pt, 1.0);
+
+        assert_eq!(
+            ticks(0.0, 1.0, 0.0, 200.0, &lengths),
+            [Tick {
+                pos: 0.0,
+                label: Some("0".to_owned())
+            }]
+        );
+        // Smoke: shorter than a point, none, wherever it starts on screen.
+        assert_eq!(ticks(0.0, 0.99, 0.0, 200.0, &lengths), []);
+        assert_eq!(ticks(100.0, 100.99, 0.0, 200.0, &lengths), []);
+    }
+
+    #[test]
+    fn a_ruler_never_has_more_than_max_ticks() {
+        // 200 000 points at 1:1: a tick every 50 points would be 4 001 of them.
+        let t = ticks(0.0, 200_000.0, 0.0, 200_000.0, &Lengths::new(Unit::Pt, 1.0));
+
+        assert_eq!(t.len(), MAX_TICKS);
+        assert_eq!(
+            t.last(),
+            Some(&Tick {
+                pos: 99_950.0,
+                label: None
+            })
+        );
+        // Smoke: the first ones are the usual ones.
+        assert_eq!(
+            t[..2],
+            [
+                Tick {
+                    pos: 0.0,
+                    label: Some("0".to_owned())
+                },
+                Tick {
+                    pos: 50.0,
+                    label: None
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn the_rulers_draw_the_ticks_inside_their_strips_edges_included() {
+        // minimal-one-page at 1:1, its image at (100, 50) and 200 x 100: ticks every 50 points.
+        let geo = super::super::geometry::fixture_geometry("minimal-one-page", 0, 1.0);
+        // Strips that end exactly on a tick: the top one over x 100..200, the left one over
+        // y 50..100.
+        let strips = Strips {
+            top: UiRect::from_min_max(Pos2::new(100.0, 0.0), Pos2::new(200.0, THICKNESS)),
+            left: UiRect::from_min_max(Pos2::new(0.0, 50.0), Pos2::new(THICKNESS, 100.0)),
+        };
+        let ctx = egui::Context::default();
+        crate::theme::install(&ctx);
+        ctx.run_ui(egui::RawInput::default(), |_| {})
+            .textures_delta
+            .clear();
+
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            paint(ui, strips, &geo, &Lengths::new(Unit::Pt, 1.0));
+        });
+        output.textures_delta.clear();
+
+        let segments: Vec<[Pos2; 2]> = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::LineSegment { points, .. } => Some(*points),
+                _ => None,
+            })
+            .collect();
+        let (major, minor) = (THICKNESS * 0.55, THICKNESS * 0.3);
+        let tick_down = |x: f32, length: f32| [Pos2::new(x, THICKNESS - length), Pos2::new(x, THICKNESS)];
+        let tick_across = |y: f32, length: f32| [Pos2::new(THICKNESS - length, y), Pos2::new(THICKNESS, y)];
+        assert_eq!(
+            segments,
+            [
+                // Top: 0 and 100 on the strip's edges, 50 between; 150 and 200 are past it.
+                tick_down(100.0, major),
+                tick_down(150.0, minor),
+                tick_down(200.0, major),
+                [strips.top.left_bottom(), strips.top.right_bottom()],
+                // Left: 0 and 50 on its edges; 100 is past it.
+                tick_across(50.0, major),
+                tick_across(100.0, minor),
+                [strips.left.right_top(), strips.left.right_bottom()],
+            ]
+        );
+    }
+
+    #[test]
     fn the_help_mentions_a_user_unit_only_when_it_matters() {
         assert_eq!(origin_help(1.0), ORIGIN_HELP);
         assert_eq!(
@@ -285,5 +409,21 @@ mod tests {
                 "{ORIGIN_HELP} This page has /UserUnit 2: lengths are the coordinates in the file times 2."
             )
         );
+    }
+
+    #[test]
+    fn the_help_mentions_any_user_unit_other_than_exactly_1() {
+        // The nearest value above 1: (1 + ε) − 1 is ε, the very edge of "other than 1".
+        let nearest = 1.0 + f64::EPSILON;
+        let shown = pdfxray_core::num(nearest);
+
+        assert_eq!(
+            origin_help(nearest),
+            format!(
+                "{ORIGIN_HELP} This page has /UserUnit {shown}: lengths are the coordinates in the file times {shown}."
+            )
+        );
+        // Smoke: exactly 1 is the plain help.
+        assert_eq!(origin_help(1.0), ORIGIN_HELP);
     }
 }

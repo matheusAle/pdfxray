@@ -473,6 +473,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::test_support::install_fixture;
 
     #[test]
     fn row_details_drop_the_type_key_and_hide_key_counts() {
@@ -496,5 +497,55 @@ mod tests {
             split_uses("Form, BBox [0 0 1 1]"),
             ("Form, BBox [0 0 1 1]".to_owned(), None)
         );
+    }
+
+    /// The number and diagnostic of every row of the objects list of fixture `name`.
+    fn diagnostics(name: &str) -> Vec<(u32, Option<String>)> {
+        let mut state = AppState::default();
+        install_fixture(&mut state, name);
+        state
+            .object_rows()
+            .iter()
+            .map(|row| (row.r.num, row.diagnostic.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn each_object_row_names_the_diagnostic_about_that_object() {
+        // Objects 3 and 4 are not where the xref says.
+        let moved = Some("xref offset".to_owned());
+
+        assert_eq!(
+            diagnostics("broken-xref-offsets"),
+            [(1, None), (2, None), (3, moved.clone()), (4, moved), (5, None)]
+        );
+        // Smoke: a sound file has no diagnostic on any row.
+        assert_eq!(
+            diagnostics("minimal-one-page"),
+            [(1, None), (2, None), (3, None), (4, None), (5, None)]
+        );
+    }
+
+    #[test]
+    fn picking_a_revision_shows_it_in_the_objects_entry_with_the_selection_in_view() {
+        // Two revisions: 0 is the original file, 1 the update.
+        let mut state = AppState::default();
+        install_fixture(&mut state, "incremental-update");
+        state.objects.highlight = Some(3..9);
+
+        state.set_revision(Some(0));
+
+        assert_eq!(
+            (
+                state.viewed_revision(),
+                state.nav.rail,
+                state.objects.reveal,
+                state.objects.highlight.clone()
+            ),
+            (Some(0), RailItem::Objects, true, None)
+        );
+        // Smoke: the newest revision is the file as it is.
+        state.set_revision(Some(1));
+        assert_eq!(state.viewed_revision(), None);
     }
 }

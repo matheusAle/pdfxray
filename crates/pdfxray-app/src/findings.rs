@@ -345,4 +345,97 @@ mod tests {
         let top = pill_position(Pos2::new(10.0, 5.0), 0.0, &[], size);
         assert_eq!(top.min.y, 0.0);
     }
+
+    #[test]
+    fn a_covered_pill_moves_up_one_pill_and_gap_but_never_past_the_top() {
+        let size = vec2(100.0, 18.0);
+        // The first pill sits 2 pt above the corner, at y 80 to 98.
+        let first = pill_position(Pos2::new(10.0, 100.0), 0.0, &[], size);
+        let second = pill_position(Pos2::new(10.0, 100.0), 0.0, &[first], size);
+        // A pill already at the top of the page.
+        let at_top = pill_position(Pos2::new(10.0, 20.0), 0.0, &[], size);
+        let on_it = pill_position(Pos2::new(10.0, 20.0), 0.0, &[at_top], size);
+
+        assert_eq!(first, UiRect::from_min_size(Pos2::new(10.0, 80.0), size));
+        assert_eq!(second, UiRect::from_min_size(Pos2::new(10.0, 60.0), size));
+        assert_eq!(at_top, UiRect::from_min_size(Pos2::new(10.0, 0.0), size));
+        // With no room above, it stays at the top, over the other one.
+        assert_eq!(on_it, at_top);
+        // Smoke: a third pill goes above the second.
+        let third = pill_position(Pos2::new(10.0, 100.0), 0.0, &[first, second], size);
+        assert_eq!(third, UiRect::from_min_size(Pos2::new(10.0, 40.0), size));
+    }
+
+    #[test]
+    fn an_operator_reads_as_its_number_and_name() {
+        let doc = crate::test_support::fixture("graphics-state");
+        let op = |ix| finding("ISO 14289-1:2014 7.1-3", Some(NodeId::Op { page: 0, ix }));
+        let name = |ix: u32| doc.captured(0).unwrap().ops[usize_from_u32(ix)].operator.clone();
+
+        assert_eq!(node_label(&doc, &op(3)), format!("op #3 {}", name(3)));
+        assert_eq!(node_label(&doc, &op(79)), format!("op #79 {}", name(79)));
+        // Smoke: an operator the page does not have keeps its id.
+        assert_eq!(
+            node_label(&doc, &op(500)),
+            NodeId::Op { page: 0, ix: 500 }.to_string()
+        );
+    }
+
+    /// The orphan-mcid fixture with a run of `findings`, each a rule (`7.1-3`) and where it is.
+    fn validated(findings: &[(&str, pdfxray_core::validation::Locator)]) -> AppState {
+        let mut state = AppState::default();
+        crate::test_support::install_fixture(&mut state, "orphan-mcid");
+        let report = crate::test_support::report_of(findings);
+        state.document.as_ref().unwrap().doc.set_validation(&report);
+        state
+    }
+
+    #[test]
+    fn next_without_a_current_finding_starts_at_the_first_and_a_node_counts_its_others() {
+        use pdfxray_core::validation::Locator;
+        let mcid = Locator::MarkedContent { page: 0, mcid: 1 };
+        // Listed by rule: 0 and 2 (7.1-3, on MCID 1), then 1 (7.1-10, on the document).
+        let mut state = validated(&[
+            ("7.1-3", mcid.clone()),
+            ("7.1-10", Locator::Document),
+            ("7.1-3", mcid),
+        ]);
+        // The page has no finding of its own.
+        state.select(NodeId::Page(0));
+        let before = state.current_finding();
+
+        state.step_finding(1);
+        let badges: Vec<(u32, String, bool)> = state
+            .page_badges(0)
+            .into_iter()
+            .map(|b| (b.finding, b.text, b.current))
+            .collect();
+
+        assert_eq!(before, None);
+        assert_eq!(state.current_finding(), Some(0));
+        assert_eq!(
+            badges,
+            [(
+                0,
+                "× 7.1-3 · Content is neither tagged nor an artifact +1".to_owned(),
+                true
+            )]
+        );
+        // Two findings sit on page 1; the document's sits on no page.
+        assert_eq!(state.failed_on_page(0), 2);
+        // Smoke: Next again goes to the rule's other finding.
+        state.step_finding(1);
+        assert_eq!(state.current_finding(), Some(2));
+    }
+
+    #[test]
+    fn a_page_of_a_file_never_validated_has_no_failed_checks() {
+        let mut state = AppState::default();
+        crate::test_support::install_fixture(&mut state, "orphan-mcid");
+
+        assert_eq!(state.failed_on_page(0), 0);
+        assert_eq!(state.page_badges(0), []);
+        // Smoke: and none without a file either.
+        assert_eq!(AppState::default().failed_on_page(0), 0);
+    }
 }

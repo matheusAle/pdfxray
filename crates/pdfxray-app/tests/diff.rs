@@ -917,3 +917,454 @@ fn paint_order_steps_both_files_each_with_its_own_track() {
     assert_eq!(s.step_of(Side::B), None);
     assert_eq!(s.moving_sides(), [Side::A]);
 }
+
+#[test]
+fn launch_takes_the_first_plain_argument_as_the_document_and_ignores_the_rest() {
+    let args = |list: &[&str]| Launch::parse(list.iter().map(Into::into));
+    let only_a = Launch {
+        document: Some(PathBuf::from("a.pdf")),
+        compare: None,
+    };
+
+    // A second file, or a system argument after the first, does not replace it.
+    assert_eq!(args(&["a.pdf", "c.pdf"]), only_a);
+    assert_eq!(args(&["a.pdf", "-psn_0_123"]), only_a);
+    // Smoke: a system argument alone names no document.
+    assert_eq!(args(&["-psn_0_123"]), Launch::default());
+}
+
+#[test]
+fn stepping_back_in_a_comparison_says_it_moved() {
+    use pdfxray_app::center::canvas::diff::PAINT_ORDER_LABEL;
+    use pdfxray_core::OpPosition;
+
+    // The canvas opens on page 2 of each, where the change is; both files step.
+    let (a, b) = pair("change-heading-level");
+    let mut harness = launched(&a, &b);
+    the(&harness, Region::Center, Role::Button, PAINT_ORDER_LABEL).click();
+    settle(&mut harness);
+    let last = state(&harness).last_op_of(Side::A, 1).unwrap();
+    let start = state(&harness).step_of(Side::A);
+
+    let moved = harness.state_mut().state.step_next(false);
+
+    assert_eq!(start, Some(OpPosition::new(1, last)));
+    assert_eq!(
+        (moved, state(&harness).step_of(Side::A)),
+        (true, Some(OpPosition::new(1, last - 1)))
+    );
+    // Smoke: and forward again, back to the last operator.
+    assert!(harness.state_mut().state.step_next(true));
+    assert_eq!(state(&harness).step_of(Side::A), Some(OpPosition::new(1, last)));
+}
+
+#[test]
+fn turning_the_stepper_on_beside_a_page_only_a_has_starts_b_on_its_first_page() {
+    use pdfxray_app::center::canvas::diff::PAINT_ORDER_LABEL;
+    use pdfxray_core::OpPosition;
+
+    // insert-page the other way round: A has the note page (its page 2) that B lacks.
+    let (a, b) = pair("insert-page");
+    let mut harness = launched(&b, &a);
+    harness
+        .state_mut()
+        .state
+        .diff
+        .as_mut()
+        .unwrap()
+        .show_page_of(Side::A, 1);
+    settle(&mut harness);
+    assert_eq!(
+        state(&harness).diff.as_ref().unwrap().pages(),
+        Some((Some(1), None))
+    );
+
+    the(&harness, Region::Center, Role::Button, PAINT_ORDER_LABEL).click();
+    settle(&mut harness);
+
+    let s = state(&harness);
+    let b_first_page_end = s.last_op_of(Side::B, 0).unwrap();
+    assert_eq!(s.step_of(Side::B), Some(OpPosition::new(0, b_first_page_end)));
+    // Smoke: A starts on the page it shows.
+    assert_eq!(
+        s.step_of(Side::A),
+        Some(OpPosition::new(1, s.last_op_of(Side::A, 1).unwrap()))
+    );
+}
+
+/// The texts of the comparison legend's warnings that count low-confidence pairs.
+fn low_confidence_warnings(harness: &Harness<'_, PdfxrayApp>) -> Vec<String> {
+    painted_texts(harness)
+        .into_iter()
+        .filter(|text| text.ends_with("matched with low confidence"))
+        .collect()
+}
+
+#[test]
+fn the_legend_counts_the_low_confidence_pairs_of_the_page_pair_shown_only() {
+    // retag-figure-as-formula: the figure retagged on page 2 is matched by its geometry alone.
+    let (a, b) = pair("retag-figure-as-formula");
+    let mut harness = launched(&a, &b);
+
+    show_page_pair(&mut harness, Some(1), Some(1));
+    assert_eq!(
+        low_confidence_warnings(&harness),
+        ["1 pair(s) here matched with low confidence"]
+    );
+    // Smoke: the pages around it have no such pair and no warning.
+    show_page_pair(&mut harness, Some(0), Some(0));
+    assert_eq!(low_confidence_warnings(&harness), Vec::<String>::new());
+    show_page_pair(&mut harness, Some(2), Some(2));
+    assert_eq!(low_confidence_warnings(&harness), Vec::<String>::new());
+}
+
+#[test]
+fn next_page_pair_turns_to_the_next_and_stops_at_the_last() {
+    use pdfxray_app::center::canvas::diff::NEXT_PAGE_LABEL;
+
+    // Three pages on each side: three page pairs.
+    let (a, b) = pair("retag-figure-as-formula");
+    let mut harness = launched(&a, &b);
+    show_page_pair(&mut harness, Some(0), Some(0));
+    let mut shown = Vec::new();
+
+    for _ in 0..3 {
+        the(&harness, Region::Center, Role::Button, NEXT_PAGE_LABEL).click();
+        settle(&mut harness);
+        let diff = state(&harness).diff.as_ref().unwrap();
+        shown.push((diff.page, diff.pages()));
+    }
+
+    assert_eq!(
+        shown,
+        [
+            (1, Some((Some(1), Some(1)))),
+            (2, Some((Some(2), Some(2)))),
+            (2, Some((Some(2), Some(2)))),
+        ]
+    );
+    // Smoke: the canvas shows the last pair.
+    assert!(harness.query_by_label(&canvas_label(Some(2), Some(2))).is_some());
+}
+
+/// The rectangles of the selection's ring on the comparison canvas: a 2-point accent outline.
+fn rings(harness: &Harness<'_, PdfxrayApp>) -> Vec<egui::Rect> {
+    fn walk(shape: &egui::Shape, out: &mut Vec<egui::Rect>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, out)),
+            egui::Shape::Rect(rect)
+                if rect.stroke == egui::Stroke::new(2.0, pdfxray_app::theme::tokens::ACCENT)
+                    && rect.stroke_kind == egui::StrokeKind::Outside =>
+            {
+                out.push(rect.rect);
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &harness.output().shapes {
+        walk(&clipped.shape, &mut out);
+    }
+    out
+}
+
+#[test]
+fn a_selected_pair_is_ringed_on_its_own_page_pair_only() {
+    let (a, b) = pair("change-heading-level");
+    let mut harness = launched(&a, &b);
+    let index = state(&harness)
+        .diff
+        .as_ref()
+        .unwrap()
+        .pairing()
+        .unwrap()
+        .pairs
+        .iter()
+        .position(|p| p.status == Status::Modified)
+        .unwrap();
+    // The heading is on page 2 of both: the canvas follows it there and rings both sides.
+    harness.state_mut().state.select_change(ChangeRow::Pair(index));
+    settle(&mut harness);
+    assert_eq!(rings(&harness).len(), 2, "{:?}", rings(&harness));
+
+    show_page_pair(&mut harness, Some(0), Some(0));
+
+    assert_eq!(rings(&harness), Vec::<egui::Rect>::new());
+    // Smoke: the pair is still the one selected.
+    assert_eq!(
+        state(&harness).diff.as_ref().unwrap().selected_index(),
+        Some(index)
+    );
+}
+
+/// The chips and badges on the comparison canvas: their names, and whether they can be pressed.
+fn canvas_buttons(harness: &Harness<'_, PdfxrayApp>) -> Vec<(String, bool)> {
+    common::nodes_in(harness, Region::Center, Role::Button)
+        .into_iter()
+        .filter_map(|node| {
+            let name = node.accesskit_node().label()?;
+            (name.ends_with(", A") || name.ends_with(", B"))
+                .then(|| (name, !node.accesskit_node().is_disabled()))
+        })
+        .collect()
+}
+
+#[test]
+fn the_chips_and_reading_order_badges_are_buttons_named_for_their_step_and_side() {
+    let (a, b) = pair("change-heading-level");
+    let mut harness = launched(&a, &b);
+    let index = state(&harness)
+        .diff
+        .as_ref()
+        .unwrap()
+        .pairing()
+        .unwrap()
+        .pairs
+        .iter()
+        .position(|p| p.status == Status::Modified)
+        .unwrap();
+    harness.state_mut().state.select_change(ChangeRow::Pair(index));
+    settle(&mut harness);
+    // The reading order (`R`) adds a numbered badge per step, counted from 1.
+    harness.state_mut().state.diff.as_mut().unwrap().order = true;
+    settle(&mut harness);
+
+    let button = |name: &str| (name.to_owned(), true);
+    assert_eq!(
+        canvas_buttons(&harness),
+        [
+            button("H2, modified, A"),
+            button("H3, modified, B"),
+            button("Reading order step 1, A"),
+            button("Reading order step 2, A"),
+            button("Reading order step 3, A"),
+            button("Reading order step 4, A"),
+            button("Reading order step 1, B"),
+        ]
+    );
+    // Smoke: without the reading order, the chips alone.
+    harness.state_mut().state.diff.as_mut().unwrap().order = false;
+    settle(&mut harness);
+    assert_eq!(
+        canvas_buttons(&harness),
+        [button("H2, modified, A"), button("H3, modified, B")]
+    );
+}
+
+/// [`launched`] on a screen of `ppp` pixels per point, at 50 %, on the modified heading's page
+/// pair of change-heading-level.
+fn heading_pair_at(ppp: f32) -> Harness<'static, PdfxrayApp> {
+    let (a, b) = pair("change-heading-level");
+    let launch = Launch::parse(
+        [a.as_os_str(), "--compare".as_ref(), b.as_os_str()]
+            .into_iter()
+            .map(Into::into),
+    );
+    let mut harness = builder().with_pixels_per_point(ppp).build_eframe(move |cc| {
+        PdfxrayApp::new(cc)
+            .with_document(launch.document.clone())
+            .with_comparison(launch.compare.clone())
+    });
+    settle(&mut harness);
+    harness.state_mut().state.canvas.zoom = 0.5;
+    let index = state(&harness)
+        .diff
+        .as_ref()
+        .unwrap()
+        .pairing()
+        .unwrap()
+        .pairs
+        .iter()
+        .position(|p| p.status == Status::Modified)
+        .unwrap();
+    harness.state_mut().state.select_change(ChangeRow::Pair(index));
+    settle(&mut harness);
+    harness
+}
+
+#[test]
+fn on_a_2x_screen_the_picture_and_its_chips_are_where_they_are_on_a_1x_screen() {
+    let (one, two) = (heading_pair_at(1.0), heading_pair_at(2.0));
+    // Where the canvas and the chips are, in points.
+    let canvas = canvas_label(Some(1), Some(1));
+    let placed = |harness: &Harness<'_, PdfxrayApp>| -> Vec<egui::Rect> {
+        [canvas.as_str(), "H2, modified, A", "H3, modified, B"]
+            .map(|name| harness.get_by_label(name).rect())
+            .to_vec()
+    };
+    let (at_one, at_two) = (placed(&one), placed(&two));
+
+    // The 2x picture has twice the pixels; in points it is the same, give or take a pixel's
+    // rounding.
+    let off: Vec<f32> = at_one
+        .iter()
+        .zip(&at_two)
+        .map(|(a, b)| (a.min - b.min).length().max((a.max - b.max).length()))
+        .collect();
+    assert!(off.iter().all(|d| *d <= 1.0), "{at_one:?} vs {at_two:?}");
+    // Smoke: the 1x picture is in view, at least half of the canvas wide.
+    assert!(at_one[0].width() > 300.0, "{at_one:?}");
+}
+
+#[test]
+fn on_a_2x_screen_a_click_on_b_s_half_picks_on_b() {
+    let mut harness = heading_pair_at(2.0);
+    let canvas = harness.get_by_label(&canvas_label(Some(1), Some(1))).rect();
+
+    let on_b = egui::pos2(canvas.min.x + canvas.width() * 0.75, canvas.center().y);
+    common::click_at(&mut harness, on_b);
+
+    let stack = state(&harness)
+        .drawer
+        .hit_stack
+        .as_ref()
+        .map(|s| (s.side, s.page));
+    assert_eq!(stack, Some((Side::B, 1)));
+    // Smoke: a click on A's half picks on A.
+    let on_a = egui::pos2(canvas.min.x + canvas.width() * 0.25, canvas.center().y);
+    common::click_at(&mut harness, on_a);
+    let stack = state(&harness)
+        .drawer
+        .hit_stack
+        .as_ref()
+        .map(|s| (s.side, s.page));
+    assert_eq!(stack, Some((Side::A, 1)));
+}
+
+#[test]
+fn the_comparison_toolbar_keeps_its_two_groups_a_spacing_apart_while_it_shows_names() {
+    use pdfxray_app::center::canvas::diff::{END_LABEL, NEXT_PAGE_LABEL, PAINT_ORDER_LABEL};
+
+    let (a, b) = pair("change-heading-level");
+    let mut harness = launched(&a, &b);
+    // The window grows past the design's size, where the regions of `the` do not apply: the
+    // toolbar's button is the topmost of its name.
+    let toolbar_button = |harness: &Harness<'_, PdfxrayApp>, name: &str| -> egui::Rect {
+        harness
+            .query_all_by_role_and_label(Role::Button, name)
+            .map(|node| node.rect())
+            .min_by(|a, b| a.min.y.total_cmp(&b.min.y))
+            .unwrap_or_else(|| panic!("no {name} button"))
+    };
+
+    // Overlaid, the A/B switch joins the left group. From a wide window down past the narrowest
+    // fit, two points at a time: while a name is still shown (End comparison keeps its own until
+    // the last fit), the right group (zoom, End comparison) starts at least the toolbar's 8-point
+    // spacing right of the left group's last button. Only the icons alone may run out of room.
+    let mut cramped = Vec::new();
+    let mut named_down_to = Vec::new();
+    for mode in [Mode::SideBySide, Mode::Overlay] {
+        harness.state_mut().state.diff.as_mut().unwrap().mode = mode;
+        let mut narrowest = None;
+        for width in (1180..=1700).rev().step_by(2) {
+            #[allow(clippy::cast_precision_loss)]
+            harness.set_size(egui::vec2(width as f32, common::WINDOW.y));
+            harness.run_steps(2);
+            let end = toolbar_button(&harness, END_LABEL);
+            if end.width() <= pdfxray_app::theme::tokens::CONTROL_H {
+                continue;
+            }
+            narrowest = Some(width);
+            let next = toolbar_button(&harness, NEXT_PAGE_LABEL);
+            let zoom_out = toolbar_button(&harness, "Zoom out");
+            let gap = zoom_out.min.x - next.max.x;
+            if gap < 8.0 {
+                cramped.push((mode, width, gap));
+            }
+        }
+        named_down_to.push(narrowest);
+    }
+    harness.set_size(egui::vec2(1700.0, common::WINDOW.y));
+    harness.run_steps(2);
+    let full_paint_order = toolbar_button(&harness, PAINT_ORDER_LABEL).width();
+
+    assert_eq!(cramped, []);
+    // The sweep reached the icons-only fit in both modes.
+    assert!(
+        named_down_to
+            .iter()
+            .all(|w| w.is_some_and(|w| (1182..1700).contains(&w))),
+        "{named_down_to:?}"
+    );
+    // Smoke: a wide window keeps Paint order's name.
+    assert!(
+        full_paint_order > pdfxray_app::theme::tokens::CONTROL_H,
+        "{full_paint_order}"
+    );
+}
+
+#[test]
+fn scrolled_to_the_end_the_legend_under_the_picture_has_as_much_room_below_as_above() {
+    let (a, b) = pair("change-heading-level");
+    let mut harness = launched(&a, &b);
+    // At 200 % the picture is taller than the view.
+    harness.state_mut().state.canvas.zoom = 2.0;
+    settle(&mut harness);
+    let (pa, pb) = state(&harness).diff.as_ref().unwrap().pages().unwrap();
+    let canvas = harness.get_by_label(&canvas_label(pa, pb)).rect();
+    for _ in 0..30 {
+        harness.hover_at(canvas.center());
+        harness.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -400.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.run_steps(3);
+    }
+    settle(&mut harness);
+    let image = harness.get_by_label(&canvas_label(pa, pb)).rect();
+
+    // The legend's frame: the tallest rectangle under the picture, clipped to the canvas's view.
+    let (frame, view) = harness
+        .output()
+        .shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Rect(rect) if rect.rect.min.y >= image.max.y => Some((rect.rect, clipped.clip_rect)),
+            _ => None,
+        })
+        .max_by(|a, b| a.0.height().total_cmp(&b.0.height()))
+        .expect("the legend under the picture");
+    let tenths = |v: f32| (v * 10.0).round() / 10.0;
+
+    assert_eq!(
+        tenths(view.max.y - frame.max.y),
+        tenths(frame.min.y - image.max.y)
+    );
+    // Smoke: the legend names the statuses.
+    let texts = painted_texts(&harness);
+    for status in ["modified", "moved", "added", "removed"] {
+        assert!(texts.contains(&status.to_owned()), "{status} in {texts:?}");
+    }
+}
+
+#[test]
+fn a_filter_that_matches_no_change_says_so_and_empties_on_its_button() {
+    use pdfxray_app::navigator::CLEAR_FILTER_LABEL;
+    let (a, b) = pair("insert-page");
+    let mut harness = launched(&a, &b);
+    let rows = buttons_in(&harness, Region::Navigator);
+
+    harness.state_mut().state.nav.filter = "zzq".to_owned();
+    harness.run();
+
+    // The list says what matched nothing and offers the way back, under the header's chip.
+    assert_eq!(
+        common::texts_in(&harness, Region::Navigator, Role::Label)
+            .into_iter()
+            .filter(|label| label.starts_with("No "))
+            .collect::<Vec<_>>(),
+        ["No changes match “zzq”."]
+    );
+    assert_eq!(
+        buttons_in(&harness, Region::Navigator),
+        [UNCHANGED_LABEL, CLEAR_FILTER_LABEL]
+    );
+    the(&harness, Region::Navigator, Role::Button, CLEAR_FILTER_LABEL).click();
+    harness.run();
+    // Smoke: the rows are back.
+    assert_eq!(state(&harness).nav.filter, "");
+    assert_eq!(buttons_in(&harness, Region::Navigator), rows);
+}

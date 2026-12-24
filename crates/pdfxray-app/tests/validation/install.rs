@@ -217,3 +217,41 @@ fn the_file_info_card_sets_each_icon_beside_its_text_on_evenly_spaced_lines() {
     assert_eq!(first, second);
     assert!((14.0..=26.0).contains(&first), "{first}");
 }
+
+#[test]
+fn validate_pressed_without_verapdf_does_not_run_by_itself_once_it_is_installed() {
+    let fake = Arc::new(FakeValidator::new(Availability::NotInstalled));
+    fake.run_gate.open();
+    fake.install_gate.open();
+    let mut harness = app_with(&fake);
+    open_fixture(&mut harness, "orphan-mcid");
+
+    // ⇧⌘V while veraPDF is still looked for: it is not found.
+    harness.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::V);
+    wait_until(&mut harness, "the search for veraPDF", |s| {
+        matches!(s.validation.environment, Environment::Known(_))
+    });
+    the(
+        &harness,
+        Region::Navigator,
+        Role::Button,
+        "Install veraPDF (≈34 MB download)",
+    )
+    .click();
+    wait_until(&mut harness, "the install to finish", |s| s.validation.is_ready());
+    harness.run_steps(8);
+
+    // Installed, and nothing ran: the press was answered by the offer to install.
+    assert_eq!(fake.calls(), [Call::Discover(None), Call::Install]);
+    assert!(!validated(&harness));
+    // Smoke: Validate now runs it.
+    run_validation(&mut harness);
+    assert_eq!(
+        fake.calls(),
+        [
+            Call::Discover(None),
+            Call::Install,
+            Call::Validate(fixture_path("orphan-mcid"), Profile::PdfUa1)
+        ]
+    );
+}

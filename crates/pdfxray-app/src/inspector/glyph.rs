@@ -173,3 +173,135 @@ fn tile(ui: &mut Ui, info: &GlyphInfo) {
     });
     ui.add_space(4.0);
 }
+
+#[cfg(test)]
+// The geometry compared is exact by design: whole points, laid out by the same f32 arithmetic.
+#[allow(clippy::float_cmp)]
+mod tests {
+    use egui::{Rect, Shape};
+    use pdfxray_core::NodeId;
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    /// The `H` minimal-one-page starts with (Helvetica), with the font's metrics set to `ascent`
+    /// and `descent` em and a box when `bbox` is set.
+    fn glyph(ascent: Option<f64>, descent: Option<f64>, bbox: bool) -> GlyphInfo {
+        let doc = crate::test_support::fixture("minimal-one-page");
+        let mut info = doc
+            .glyph_info(&NodeId::Glyph {
+                page: 0,
+                op: 3,
+                glyph: 0,
+            })
+            .unwrap();
+        let font = info.font.as_mut().unwrap();
+        font.ascent_em = ascent;
+        font.descent_em = descent;
+        font.font_bbox = bbox.then_some([-166.0, -225.0, 1000.0, 931.0]);
+        info
+    }
+
+    /// What `tile` paints: the 64-point tile, the y of its three lines, and each text with
+    /// where it is painted.
+    struct Painted {
+        tile: Rect,
+        lines: Vec<f32>,
+        texts: Vec<(String, Rect)>,
+    }
+
+    fn painted(info: GlyphInfo) -> Painted {
+        fn walk(shape: &Shape, out: &mut Painted) {
+            match shape {
+                Shape::Vec(shapes) => shapes.iter().for_each(|shape| walk(shape, out)),
+                Shape::Rect(rect) if rect.fill == tokens::BG => out.tile = rect.rect,
+                Shape::LineSegment { points, .. } => out.lines.push(points[0].y),
+                Shape::Text(text) => out.texts.push((
+                    text.galley.text().to_owned(),
+                    Rect::from_min_size(text.pos, text.galley.size()),
+                )),
+                _ => {}
+            }
+        }
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(340.0, 120.0))
+            .with_context_setup(crate::theme::install)
+            .build_ui(move |ui| tile(ui, &info));
+        harness.run();
+        let mut out = Painted {
+            tile: Rect::NOTHING,
+            lines: Vec::new(),
+            texts: Vec::new(),
+        };
+        for clipped in &harness.output().shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn the_baseline_divides_the_tile_as_the_ascent_divides_the_em() {
+        // Ascent 0.6 and descent -0.2: the baseline is ¾ of the way down the 48 points inside
+        // the tile's 8-point margins.
+        let shown = painted(glyph(Some(0.6), Some(-0.2), true));
+        let top = shown.tile.min.y + 8.0;
+
+        assert_eq!(shown.lines, [top, top + 36.0, top + 48.0]);
+        // Smoke: the metrics say the same numbers.
+        let texts: Vec<&str> = shown.texts.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "H",
+                "ascent",
+                "+0.60 em",
+                "descent",
+                "-0.20 em",
+                "bbox",
+                "[-166 -225 1000 931]"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_font_without_metrics_is_drawn_with_ascent_0_8_and_descent_minus_0_2() {
+        let shown = painted(glyph(None, None, false));
+        let top = shown.tile.min.y + 8.0;
+
+        // 0.8 of a 1 em span: the baseline is 38.4 points into the 48.
+        assert_eq!(shown.lines, [top, top + 38.4, top + 48.0]);
+        let texts: Vec<&str> = shown.texts.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(texts, ["H", "ascent", "+0.80 em", "descent", "-0.20 em"]);
+        // Smoke: a font's own descent is used when it has one.
+        let own = painted(glyph(None, Some(-0.3), false));
+        assert_eq!(own.texts[4].0, "-0.30 em");
+    }
+
+    /// Where `shown` puts the glyph's centre across, and the room above and below its metrics.
+    fn placement(shown: &Painted) -> (f32, f32, f32) {
+        let (glyph, first, last) = (shown.texts[0].1, shown.texts[1].1, shown.texts.last().unwrap().1);
+        (
+            glyph.center().x - shown.tile.center().x,
+            first.min.y - shown.tile.min.y,
+            shown.tile.max.y - last.max.y,
+        )
+    }
+
+    #[test]
+    fn the_glyph_is_centred_on_the_tile_and_the_metrics_beside_it() {
+        // Three lines of metrics: ascent, descent and bbox.
+        let (across, above, below) = placement(&painted(glyph(Some(0.6), Some(-0.2), true)));
+
+        assert_eq!(across, 0.0);
+        assert!(
+            (above - below).abs() <= 0.5,
+            "{above} above the metrics, {below} below"
+        );
+        // Smoke: two lines, without a bbox, are centred too.
+        let (_, above, below) = placement(&painted(glyph(Some(0.6), Some(-0.2), false)));
+        assert!(
+            (above - below).abs() <= 0.5,
+            "{above} above the two lines, {below} below"
+        );
+    }
+}

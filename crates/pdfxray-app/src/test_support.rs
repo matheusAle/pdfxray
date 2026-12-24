@@ -43,3 +43,40 @@ pub(crate) fn install_two_overlapping_pages(state: &mut AppState) {
     .unwrap();
     state.install(doc, std::path::Path::new("two-pages.pdf"), Duration::ZERO, false);
 }
+
+/// A veraPDF report of `findings` against PDF/UA-1, each a rule (`7.1-3`) and where it is.
+pub(crate) fn report_of(
+    findings: &[(&str, pdfxray_core::validation::Locator)],
+) -> pdfxray_core::validation::Report {
+    use pdfxray_core::validation::{Finding, Report, RuleId, Status};
+    let findings: Vec<Finding> = findings
+        .iter()
+        .map(|(rule, locator)| {
+            let (clause, test) = rule.split_once('-').unwrap();
+            Finding {
+                rule: RuleId {
+                    specification: "ISO 14289-1:2014".to_owned(),
+                    clause: clause.to_owned(),
+                    test_number: test.parse().unwrap(),
+                },
+                description: "A requirement".to_owned(),
+                status: Status::Failed,
+                context: String::new(),
+                locator: locator.clone(),
+                error_message: None,
+                error_arguments: Vec::new(),
+                object: String::new(),
+                tags: Vec::new(),
+            }
+        })
+        .collect();
+    Report {
+        profile: "PDF/UA-1 validation profile".to_owned(),
+        compliant: false,
+        checks_passed: 0,
+        checks_failed: u64::try_from(findings.len()).unwrap(),
+        findings,
+        verapdf_version: None,
+        raw_xml: String::new(),
+    }
+}

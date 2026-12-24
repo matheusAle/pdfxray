@@ -359,6 +359,8 @@ mod tests {
         assert_eq!(edge_scroll(view, pos2(200.0, 150.0)), Vec2::ZERO);
         // 14 into the bottom band: half of that, downwards.
         assert_eq!(edge_scroll(view, pos2(200.0, 290.0)), vec2(0.0, 7.0));
+        // 14 into the left band: half of that, leftwards.
+        assert_eq!(edge_scroll(view, pos2(10.0, 150.0)), vec2(-7.0, 0.0));
         // Past the left edge, capped.
         assert_eq!(edge_scroll(view, pos2(-200.0, 150.0)), vec2(-EDGE_SPEED, 0.0));
         // Smoke: a corner scrolls both ways.

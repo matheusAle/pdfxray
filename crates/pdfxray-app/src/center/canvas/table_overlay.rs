@@ -472,4 +472,50 @@ mod tests {
         let alone: Vec<(&TableCell, Rect)> = alone.iter().map(|(c, r)| (c, *r)).collect();
         assert_eq!(snap(&alone), [Rect::new(1.0, 2.0, 3.0, 4.0)]);
     }
+
+    #[test]
+    fn a_slot_squeezed_to_nothing_by_its_neighbours_keeps_the_cells_own_box() {
+        // One row of three columns: the first runs 0..50 over the middle one (10..20), the last
+        // starts at 40. The middle column's edges meet at 30, midway to each neighbour.
+        let across = [
+            (cell(0, 0, 1, 1), Rect::new(0.0, 90.0, 50.0, 100.0)),
+            (cell(0, 1, 1, 1), Rect::new(10.0, 90.0, 20.0, 100.0)),
+            (cell(0, 2, 1, 1), Rect::new(40.0, 90.0, 60.0, 100.0)),
+        ];
+        // One column of three rows, the same on `-y`: the middle row's edges meet at y 70.
+        let down = [
+            (cell(0, 0, 1, 1), Rect::new(0.0, 50.0, 10.0, 100.0)),
+            (cell(1, 0, 1, 1), Rect::new(0.0, 80.0, 10.0, 90.0)),
+            (cell(2, 0, 1, 1), Rect::new(0.0, 40.0, 10.0, 60.0)),
+        ];
+        let across_refs: Vec<(&TableCell, Rect)> = across.iter().map(|(c, r)| (c, *r)).collect();
+        let down_refs: Vec<(&TableCell, Rect)> = down.iter().map(|(c, r)| (c, *r)).collect();
+
+        // The middle cell of each keeps its box; the others take their slots, whose height (or
+        // width) is fine.
+        assert_eq!(
+            snap(&across_refs),
+            [
+                Rect::new(-3.0, 87.0, 30.0, 103.0),
+                Rect::new(10.0, 90.0, 20.0, 100.0),
+                Rect::new(30.0, 87.0, 63.0, 103.0),
+            ]
+        );
+        assert_eq!(
+            snap(&down_refs),
+            [
+                Rect::new(-3.0, 70.0, 13.0, 103.0),
+                Rect::new(0.0, 80.0, 10.0, 90.0),
+                Rect::new(-3.0, 37.0, 13.0, 70.0),
+            ]
+        );
+        // Smoke: once the neighbours leave room, the middle column gets its slot.
+        let roomy = [
+            (cell(0, 0, 1, 1), Rect::new(0.0, 90.0, 8.0, 100.0)),
+            (cell(0, 1, 1, 1), Rect::new(10.0, 90.0, 20.0, 100.0)),
+            (cell(0, 2, 1, 1), Rect::new(40.0, 90.0, 60.0, 100.0)),
+        ];
+        let roomy: Vec<(&TableCell, Rect)> = roomy.iter().map(|(c, r)| (c, *r)).collect();
+        assert_eq!(snap(&roomy)[1], Rect::new(9.0, 87.0, 30.0, 103.0));
+    }
 }

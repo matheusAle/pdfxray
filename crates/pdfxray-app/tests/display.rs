@@ -166,3 +166,41 @@ fn snapshot_display_emulation() {
 
     harness.snapshot("app_display_emulation");
 }
+
+#[test]
+// The zoom is the step `snap_to_pixels` returns, unchanged: exact by design.
+#[allow(clippy::float_cmp)]
+fn on_a_2x_display_the_zoom_keeps_to_whole_pixels_of_that_display() {
+    // minimal-one-page at 100 %, on a display of two pixels a point.
+    let mut harness = builder()
+        .with_pixels_per_point(2.0)
+        .build_eframe(|cc| PdfxrayApp::new(cc));
+    harness.run();
+    open_fixture(&mut harness, "minimal-one-page");
+    harness.state_mut().state.set_zoom(1.0);
+    harness.run_steps(3);
+
+    click(&mut harness, Role::Button, DISPLAY_LABEL);
+    click(&mut harness, Role::Switch, EMULATE_LABEL);
+    harness.run_steps(3);
+
+    // Chrome at 100 % and 96 DPI draws 4/3 device pixels a point, and this display has two: at
+    // 100 % a device pixel would be 1.5 display pixels. The nearest whole number is two, a zoom of
+    // 4/3.
+    let doc = Document::open(common::fixture_path("minimal-one-page")).unwrap();
+    let size = pdfxray_render::page_dimensions(&doc, 0).unwrap();
+    let state = &harness.state().state;
+    let scale = state.emulation().unwrap().scale_for(size);
+    assert!((scale - 4.0 / 3.0).abs() < 1e-6, "{scale}");
+    assert_eq!(
+        state.canvas.zoom,
+        pdfxray_app::view::snap_to_pixels(1.0, scale / 2.0)
+    );
+    assert!(
+        (state.canvas.zoom - 4.0 / 3.0).abs() < 1e-6,
+        "{}",
+        state.canvas.zoom
+    );
+    // Smoke: the toolbar reads the zoom it snapped to.
+    assert!(harness.query_by_label("133%").is_some());
+}

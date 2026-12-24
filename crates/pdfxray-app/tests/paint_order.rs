@@ -1233,3 +1233,55 @@ fn selecting_an_operator_that_paints_nothing_on_a_page_out_of_view_scrolls_to_it
     // smoke: nothing is left waiting to be revealed
     assert!(!state.canvas.reveal_pending());
 }
+
+/// Whether the floating stepper's Previous and Next can be pressed.
+fn stepper_buttons(harness: &Harness<'_, PdfxrayApp>) -> [(&'static str, bool); 2] {
+    use pdfxray_app::center::canvas::cards::{STEP_BACK_LABEL, STEP_FORWARD_LABEL};
+
+    [STEP_BACK_LABEL, STEP_FORWARD_LABEL].map(|name| {
+        let node = the(harness, Region::Center, Role::Button, name);
+        (name, !node.accesskit_node().is_disabled())
+    })
+}
+
+#[test]
+fn the_floating_stepper_offers_next_but_not_previous_at_the_first_operator() {
+    use pdfxray_app::center::canvas::cards::{STEP_BACK_LABEL, STEP_FORWARD_LABEL};
+
+    let mut harness = opened("graphics-state");
+    start_at(&mut harness, 0);
+
+    assert_eq!(
+        stepper_buttons(&harness),
+        [(STEP_BACK_LABEL, false), (STEP_FORWARD_LABEL, true)]
+    );
+    // Smoke: at the last operator it is the other way round.
+    harness.state_mut().state.step_to(OpPosition::new(0, 79));
+    settle(&mut harness);
+    assert_eq!(
+        stepper_buttons(&harness),
+        [(STEP_BACK_LABEL, true), (STEP_FORWARD_LABEL, false)]
+    );
+}
+
+#[test]
+fn the_arrows_step_while_the_page_keeps_the_keyboard_focus() {
+    let mut harness = opened("graphics-state");
+    start_at(&mut harness, 5);
+    harness.get_by_label("Page 1 canvas").focus();
+    settle(&mut harness);
+    assert!(harness.get_by_label("Page 1 canvas").is_focused());
+
+    press(&mut harness, Key::ArrowRight);
+
+    assert_eq!(
+        (step(&harness), harness.get_by_label("Page 1 canvas").is_focused()),
+        (6, true)
+    );
+    // Smoke: ← steps back, the focus still on the page.
+    press(&mut harness, Key::ArrowLeft);
+    assert_eq!(
+        (step(&harness), harness.get_by_label("Page 1 canvas").is_focused()),
+        (5, true)
+    );
+}

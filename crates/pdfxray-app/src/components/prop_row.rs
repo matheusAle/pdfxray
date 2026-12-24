@@ -601,4 +601,31 @@ mod tests {
         // Smoke: the copy is never cut.
         assert_eq!(key_and_value("/Widths", &long).len(), "/Widths: ".len() + 200);
     }
+
+    #[test]
+    fn a_value_of_exactly_80_characters_names_the_row_whole() {
+        let exact = "7".repeat(NAME_CHARS);
+
+        assert_eq!(row_name("Size", &exact), format!("Size: {exact}"));
+        // Smoke: one character more and the name is cut after 80.
+        assert_eq!(
+            row_name("Size", &"7".repeat(NAME_CHARS + 1)),
+            format!("Size: {exact}…")
+        );
+    }
+
+    #[test]
+    fn a_menu_opened_from_the_keyboard_hands_it_the_focus_once() {
+        let ctx = Context::default();
+        let row = Id::unique("menu-anchor-test");
+        let at = Pos2::new(40.0, 12.0);
+
+        open_menu(&ctx, row, MenuAnchor { at, keyboard: true });
+        let first = menu_anchor(&ctx, row).map(|a| (a.at, a.keyboard));
+        let second = menu_anchor(&ctx, row).map(|a| (a.at, a.keyboard));
+
+        assert_eq!([first, second], [Some((at, true)), Some((at, false))]);
+        // Smoke: another row has no menu.
+        assert!(menu_anchor(&ctx, Id::unique("another row")).is_none());
+    }
 }

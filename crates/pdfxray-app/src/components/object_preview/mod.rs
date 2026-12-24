@@ -369,4 +369,85 @@ mod tests {
         // Smoke: a whole factor has no decimals.
         assert_eq!(factor_text(1.0), "×1");
     }
+
+    /// The header of a centre card in a window `width` points wide, with `meta` as its facts.
+    fn header_harness(width: f32, meta: &'static str) -> egui_kittest::Harness<'static, f32> {
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(width, 60.0))
+            .with_context_setup(crate::theme::install)
+            .build_ui_state(
+                move |ui, width: &mut f32| {
+                    ui.allocate_ui(vec2(*width, HEADER_H), |ui| {
+                        let mut scale = PreviewScale::Fit;
+                        header(ui, meta, &mut scale, false);
+                    });
+                },
+                width - 16.0,
+            );
+        harness.run();
+        harness
+    }
+
+    /// The rectangles of the title, of the facts and of the Fit option.
+    fn header_parts(harness: &egui_kittest::Harness<'_, f32>, meta: &str) -> (Rect, Option<Rect>, Rect) {
+        use egui_kittest::kittest::Queryable;
+        (
+            harness
+                .get_by_role_and_label(egui::Role::Label, PREVIEW_TITLE)
+                .rect(),
+            harness
+                .query_by_role_and_label(egui::Role::Label, meta)
+                .map(|node| node.rect()),
+            harness.get_by_role_and_label(egui::Role::Button, "Fit").rect(),
+        )
+    }
+
+    #[test]
+    fn facts_that_do_not_fit_are_cut_8_points_after_the_title() {
+        // A 300-point window: the title, then 62 characters of mono facts (some 400 points), then
+        // Fit · 1:1, whose options sit 2 points inside its pill.
+        let meta = "embedded (CFF / OpenType) · 224 distinct codes · subset ABCDEF";
+        let harness = header_harness(300.0, meta);
+        let glyph = harness
+            .ctx
+            .fonts_mut(|f| f.glyph_width(&fonts::mono(tokens::mono::SMALL), '0'));
+
+        let (title, facts, fit) = header_parts(&harness, meta);
+        let facts = facts.expect("the facts");
+
+        // Within half a point of the pixel grid.
+        let after_title = facts.min.x - title.max.x;
+        assert!(
+            (GAP - 0.5..GAP + glyph).contains(&after_title),
+            "{after_title} after the title, a glyph is {glyph}"
+        );
+        // Smoke: they end 8 points before the scale control's pill.
+        assert!(
+            (fit.min.x - 2.0 - facts.max.x - GAP).abs() < 0.01,
+            "{facts:?} {fit:?}"
+        );
+    }
+
+    #[test]
+    #[expect(clippy::float_cmp, reason = "the room is made exactly zero")]
+    fn without_room_between_the_title_and_the_control_no_facts_are_drawn() {
+        // The card is first wide enough for the facts, then made exactly as much narrower as the
+        // room between the title and the control was: none is left.
+        let meta = "4 × 2 px · 8 bpc · DeviceRGB";
+        let mut harness = header_harness(400.0, meta);
+        let (title, facts, fit) = header_parts(&harness, meta);
+        assert!(facts.is_some(), "the facts at 400 points");
+        let room = (fit.min.x - 2.0 - GAP) - (title.max.x + GAP);
+
+        *harness.state_mut() -= room;
+        harness.run();
+
+        let (title, facts, fit) = header_parts(&harness, meta);
+        assert_eq!((fit.min.x - 2.0 - GAP) - (title.max.x + GAP), 0.0);
+        assert_eq!(facts, None);
+        // Smoke: one point more and they are back.
+        *harness.state_mut() += 1.0;
+        harness.run();
+        assert!(header_parts(&harness, meta).1.is_some());
+    }
 }

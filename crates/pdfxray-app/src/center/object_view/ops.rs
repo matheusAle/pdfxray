@@ -69,9 +69,17 @@ pub(super) fn text(ui: &mut Ui, body: &TextBody) {
                 .color(tokens::TEXT_3),
         );
     });
+    let more = body.total.saturating_sub(body.lines.len());
+    // The note under a cut stream keeps its row: the list leaves room for it.
+    let note_h = if more > 0 {
+        ui.text_style_height(&egui::TextStyle::Body) + ui.spacing().item_spacing.y
+    } else {
+        0.0
+    };
     ScrollArea::vertical()
         .id_salt("object-text")
         .auto_shrink(false)
+        .max_height((ui.available_height() - note_h).max(OP_ROW_H))
         .show_rows(ui, OP_ROW_H, body.lines.len(), |ui, range| {
             for index in range {
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), OP_ROW_H), Sense::hover());
@@ -102,14 +110,8 @@ pub(super) fn text(ui: &mut Ui, body: &TextBody) {
                 );
             }
         });
-    if body.total > body.lines.len() {
-        ui.label(
-            RichText::new(format!(
-                "… {} more lines",
-                thousands(body.total - body.lines.len())
-            ))
-            .color(tokens::TEXT_3),
-        );
+    if more > 0 {
+        ui.label(RichText::new(format!("… {} more lines", thousands(more))).color(tokens::TEXT_3));
     }
 }
 

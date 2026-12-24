@@ -330,3 +330,185 @@ fn draw(ctx: &Context, a: &Document, b: &Document, key: PictureKey) -> Outcome {
         digest,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use egui::vec2;
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::test_support::wait_until;
+    use crate::view::render_scale;
+
+    /// The two sides of fixture pair `name`, as the UI holds them.
+    fn sides(name: &str) -> (Arc<Document>, Arc<Document>) {
+        let (a, b) = pdfxray_fixtures::pairs::pair(name);
+        (
+            Arc::new(Document::open(a).unwrap()),
+            Arc::new(Document::open(b).unwrap()),
+        )
+    }
+
+    /// Page `a` against page `b` in `mode`, at `scale` pixels a point.
+    fn key(a: PageIx, b: PageIx, mode: Mode, scale: f32) -> PictureKey {
+        PictureKey {
+            a: Some(a),
+            b: Some(b),
+            mode,
+            scale: render_scale(scale, 1.0, vec2(100.0, 100.0), u32::MAX),
+            fit: Fit::Refuse,
+            steps: Steps::NONE,
+        }
+    }
+
+    /// What `shown` is, and the digest of its picture when it has one.
+    fn kind(shown: &Shown) -> (&'static str, Option<u64>) {
+        match shown {
+            Shown::Ready(p) => ("ready", Some(p.digest)),
+            Shown::Stale(p) => ("stale", Some(p.digest)),
+            Shown::Drawing => ("drawing", None),
+            Shown::Refused(_) => ("refused", None),
+        }
+    }
+
+    /// Asks for `key` until its picture is there; its digest.
+    fn ready(
+        frames: &mut DiffFrames,
+        ctx: &Context,
+        docs: &(Arc<Document>, Arc<Document>),
+        key: PictureKey,
+    ) -> u64 {
+        wait_until(|| match frames.get(ctx, &docs.0, &docs.1, key) {
+            Shown::Ready(p) => Some(p.digest),
+            Shown::Refused(why) => panic!("{why:?}"),
+            Shown::Stale(_) | Shown::Drawing => None,
+        })
+    }
+
+    #[test]
+    fn while_a_page_pair_is_drawn_anew_its_last_picture_stays_and_another_pair_waits() {
+        let ctx = Context::default();
+        let docs = sides("change-heading-level");
+        let mut frames = DiffFrames::default();
+        let overlay = ready(&mut frames, &ctx, &docs, key(0, 0, Mode::Overlay, 0.5));
+
+        // The same pages in another mode: the overlay meanwhile.
+        let same_pages = kind(&frames.get(&ctx, &docs.0, &docs.1, key(0, 0, Mode::Mask, 0.5)));
+        // A's page with another page of B: nothing of it was drawn.
+        let other_b = kind(&frames.get(&ctx, &docs.0, &docs.1, key(0, 1, Mode::Overlay, 0.5)));
+
+        assert_eq!(same_pages, ("stale", Some(overlay)));
+        assert_eq!(other_b, ("drawing", None));
+        // Smoke: the picture of the first key is still there.
+        assert_eq!(
+            kind(&frames.get(&ctx, &docs.0, &docs.1, key(0, 0, Mode::Overlay, 0.5))),
+            ("ready", Some(overlay))
+        );
+    }
+
+    #[test]
+    fn a_side_read_again_drops_the_pictures_of_the_old_one() {
+        let ctx = Context::default();
+        let docs = sides("change-heading-level");
+        let mut frames = DiffFrames::default();
+        let first = key(0, 0, Mode::Overlay, 0.5);
+        ready(&mut frames, &ctx, &docs, first);
+
+        // B read again: a new document of the same file; A stays.
+        let reread = (Arc::clone(&docs.0), sides("change-heading-level").1);
+        let after = kind(&frames.get(&ctx, &reread.0, &reread.1, first));
+
+        assert_eq!((after, frames.renders()), (("drawing", None), 1));
+        // Smoke: the old B, now gone from the thread, is let go of; A is held by the test
+        // twice, by the new thread and by what it was started with.
+        wait_until(|| (Arc::strong_count(&docs.1) == 1).then_some(()));
+        assert_eq!(Arc::strong_count(&docs.0), 4);
+    }
+
+    #[test]
+    fn a_page_pair_is_scored_once_until_its_score_changes() {
+        let ctx = Context::default();
+        let docs = sides("change-heading-level");
+        let mut frames = DiffFrames::default();
+
+        ready(&mut frames, &ctx, &docs, key(1, 1, Mode::Overlay, 0.5));
+        let first = frames.take_scored();
+        // The same pages in another mode score the same.
+        ready(&mut frames, &ctx, &docs, key(1, 1, Mode::Mask, 0.5));
+        let again = frames.take_scored();
+
+        assert_eq!(first, [(1, 1)]);
+        assert_eq!(again, []);
+        // Smoke: the score is kept for the pair.
+        assert!(frames.score(1, 1).is_some());
+    }
+
+    #[test]
+    fn a_full_set_of_pictures_drops_the_one_used_least_recently() {
+        let docs = sides("change-heading-level");
+        let (jobs, _jobs_rx) = mpsc::channel();
+        let (done_tx, done) = mpsc::channel();
+        let mut frames = DiffFrames {
+            worker: Some(Worker {
+                jobs,
+                done,
+                docs: docs.clone(),
+            }),
+            ..DiffFrames::default()
+        };
+        // One more answer than there is room for, each at its own scale.
+        let keys: Vec<PictureKey> = (1..=CAPACITY + 1)
+            .map(|n| key(0, 0, Mode::Overlay, f32::from(u8::try_from(n).unwrap())))
+            .collect();
+        for k in &keys {
+            done_tx
+                .send((*k, Err(Refusal::Render("refused".to_owned()))))
+                .unwrap();
+        }
+
+        frames.poll();
+
+        let kept: Vec<PictureKey> = frames.entries.iter().map(|(k, _)| *k).collect();
+        assert_eq!(kept, keys[1..]);
+        // Smoke: answering a key it has moves it to the end without dropping another.
+        done_tx
+            .send((keys[1], Err(Refusal::Render("refused".to_owned()))))
+            .unwrap();
+        frames.poll();
+        assert_eq!(frames.entries.len(), CAPACITY);
+        assert_eq!(frames.entries.last().map(|(k, _)| *k), Some(keys[1]));
+    }
+
+    /// A context whose GPU takes textures of at most `max` pixels a side.
+    fn gpu_of(max: usize) -> Context {
+        let ctx = Context::default();
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                max_texture_side: Some(max),
+                ..egui::RawInput::default()
+            },
+            |_| {},
+        );
+        // No GPU here to take the font atlas.
+        output.textures_delta.clear();
+        ctx
+    }
+
+    #[test]
+    fn a_picture_as_large_as_the_gpu_takes_is_drawn() {
+        let docs = sides("change-heading-level");
+        let overlay = key(0, 0, Mode::Overlay, 4.0);
+        let size = |max| draw(&gpu_of(max), &docs.0, &docs.1, overlay).map(|p| p.size);
+
+        // The pages are 300 × 400 pt: 1200 × 1600 pixels at scale 4.
+        assert_eq!(size(1600), Ok((1200, 1600)));
+        // Smoke: one pixel less is refused, and says why.
+        assert_eq!(
+            size(1599),
+            Err(Refusal::Render(
+                "the picture is 1200 × 1600 pixels, more than the 1599 a side the GPU takes: zoom out"
+                    .to_owned()
+            ))
+        );
+    }
+}

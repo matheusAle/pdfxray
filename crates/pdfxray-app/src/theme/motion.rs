@@ -332,6 +332,15 @@ mod tests {
         });
         assert!(fading > 0.0 && fading < 1.0, "{fading}");
         assert_eq!(frame(&ctx, 10.0, |c| flash(c, cell, 2, FLASH)), 0.0);
+        // Once over, a flash asks for no more frames (the first frame after still pays for the
+        // one before).
+        let flashing = |t: f64| {
+            delay_after(&ctx, t, |c| {
+                let _: f32 = flash(c, cell, 2, FLASH);
+            })
+        };
+        flashing(10.5);
+        assert_eq!(flashing(10.5), std::time::Duration::MAX);
 
         // Reduce motion: every animation is at its end at once.
         set_reduce_motion(true);
@@ -350,6 +359,17 @@ mod tests {
             0.0
         );
         assert_eq!(frame(&ctx, 12.0, |c| flash(c, cell, 3, FLASH)), 0.0);
+        // egui's scrolling neither coasts nor springs back.
+        let styled = Context::default();
+        crate::theme::style::install(&styled);
+        assert_eq!(
+            styled.style_of(egui::Theme::Dark).spacing.scroll.kinetic,
+            egui::style::KineticScrollStyle {
+                decay_time: 0.0,
+                rubber_band: false,
+                ..egui::style::KineticScrollStyle::default()
+            }
+        );
         set_reduce_motion(false);
         assert!(!reduce_motion(), "smoke: the setter wins over the startup read");
     }
@@ -388,5 +408,65 @@ mod tests {
             [SELECTION, POPOVER, ZOOM, PAINT_STEP, PATH, FLASH].map(|t| t.secs),
             [0.12, 0.14, 0.22, 0.09, 0.3, 0.4]
         );
+    }
+
+    /// Runs one frame at time `t` in which `f` runs, and returns the repaint delay it leaves.
+    fn delay_after(ctx: &Context, t: f64, f: impl FnOnce(&Context)) -> std::time::Duration {
+        let mut f = Some(f);
+        let mut output = ctx.run_ui(
+            RawInput {
+                time: Some(t),
+                ..RawInput::default()
+            },
+            |ui| {
+                if let Some(f) = f.take() {
+                    f(ui.ctx());
+                }
+            },
+        );
+        output.textures_delta.clear();
+        output.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+    }
+
+    #[test]
+    fn a_tween_asks_for_frames_until_it_ends_and_not_after() {
+        // `run` is the tween itself, without the Reduce motion switch another test flips.
+        let ctx = Context::default();
+        let id = Id::unique("tween-frames");
+        let step = |t: f64, target: f32| {
+            delay_after(&ctx, t, |c| {
+                let _: f32 = run(c, id, target, ZOOM, None);
+            })
+        };
+
+        step(0.0, 1.0);
+        step(1.0, 2.0);
+        // Half way it needs the next frame.
+        assert_eq!(
+            step(1.0 + f64::from(ZOOM.secs) / 2.0, 2.0),
+            std::time::Duration::ZERO
+        );
+        // At its end it no longer does (the first frame there still pays for the one before).
+        step(2.0, 2.0);
+        assert_eq!(step(2.0, 2.0), std::time::Duration::MAX);
+        // Smoke: a new target asks again.
+        assert_eq!(step(3.0, 3.0), std::time::Duration::ZERO);
+    }
+
+    #[test]
+    fn a_tween_of_no_length_is_at_its_end_at_once() {
+        let instant = Timing {
+            secs: 0.0,
+            easing: easing::linear,
+        };
+        let tween = Tween {
+            from: 2.0,
+            to: 6.0,
+            start: 5.0,
+        };
+
+        assert_eq!((tween.progress(5.0, instant), tween.at(5.0, instant)), (1.0, 6.0));
+        // Smoke: with a length it starts at its beginning.
+        assert_eq!(tween.at(5.0, ZOOM), 2.0);
     }
 }

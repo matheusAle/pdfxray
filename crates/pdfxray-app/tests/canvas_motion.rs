@@ -152,6 +152,83 @@ fn the_reading_order_path_draws_badge_by_badge_over_300_ms_and_is_instant_withou
     assert_eq!(badges(&harness), 5);
 }
 
+/// How many reading-order badges the canvas shows.
+fn badge_count(harness: &Harness<'_, PdfxrayApp>) -> usize {
+    harness
+        .query_all_by_role(Role::Button)
+        .filter_map(|node| egui_kittest::kittest::NodeT::accesskit_node(&node).label())
+        .filter(|name| name.starts_with("Reading order step"))
+        .count()
+}
+
+/// The badge counts of the next `frames` frames, 40 ms apart.
+fn badges_per_frame(harness: &mut Harness<'_, PdfxrayApp>, frames: usize) -> Vec<usize> {
+    (0..frames)
+        .map(|_| {
+            harness.step();
+            badge_count(harness)
+        })
+        .collect()
+}
+
+#[test]
+fn the_path_draws_again_from_badge_1_when_its_source_or_its_screen_reader_changes() {
+    use egui::{Key, Modifiers};
+    use pdfxray_app::OrderSource;
+    use pdfxray_core::SpeechPreset;
+
+    let _guard = lock();
+    // reading-order: five steps; 40 ms frames over the 300 ms the path takes.
+    let mut harness = opened("reading-order", 1.0, true);
+    harness.key_press_modifiers(Modifiers::NONE, Key::R);
+
+    // Badge 1 at once, each next one only once the path has reached it.
+    assert_eq!(badges_per_frame(&mut harness, 8), [1, 2, 3, 4, 4, 4, 5, 5]);
+    // Another source: the path starts over.
+    harness.state_mut().state.canvas.view.order_from = OrderSource::Paint;
+    assert_eq!(badges_per_frame(&mut harness, 10), [1, 1, 1, 2, 3, 4, 4, 4, 5, 5]);
+    // The screen reader is no part of the paint order: changing it leaves the path as it is.
+    harness.state_mut().state.drawer.speech.preset = SpeechPreset::FirefoxPdfJs;
+    assert_eq!(badges_per_frame(&mut harness, 3), [5, 5, 5]);
+    // Read as speech, the screen reader is part of the source: changing it starts over.
+    harness.state_mut().state.canvas.view.order_from = OrderSource::Speech;
+    assert_eq!(badges_per_frame(&mut harness, 10), [1, 1, 1, 2, 3, 4, 4, 4, 5, 5]);
+    harness.state_mut().state.drawer.speech.preset = SpeechPreset::AcrobatWindows;
+    let again = badges_per_frame(&mut harness, 10);
+    motion::set_reduce_motion(true);
+    assert_eq!(again, [1, 1, 1, 2, 3, 4, 4, 4, 5, 5]);
+    // Smoke: at rest, the path keeps all its badges.
+    assert_eq!(badges_per_frame(&mut harness, 2), [5, 5]);
+}
+
+#[test]
+fn a_jump_to_the_last_page_eases_the_whole_way_and_reaches_the_bottom_only_when_it_ends() {
+    let _guard = lock();
+    // long-doc at 40 %: the last of its 40 pages is shorter than the view, so the jump ends at
+    // the bottom of the scroll, short of the page's top.
+    let mut harness = opened("long-doc", 0.4, true);
+    let last = harness.state().state.document.as_ref().unwrap().doc.page_count() - 1;
+    harness.state_mut().state.go_to_page(u32::try_from(last).unwrap());
+
+    let ys: Vec<f32> = (0..10)
+        .map(|_| {
+            harness.step();
+            offset_y(&harness)
+        })
+        .collect();
+    motion::set_reduce_motion(true);
+
+    // The 220 ms ease takes six 40 ms frames; the offset climbs in each and arrives in the last.
+    let arrival = ys[9];
+    assert!(
+        ys[..6].windows(2).all(|pair| pair[0] < pair[1]) && ys[5] < arrival - 1.0,
+        "{ys:?}"
+    );
+    assert_eq!(ys[6..], [arrival; 4], "{ys:?}");
+    // Smoke: the arrival is the bottom of the scroll, where the last page is in view.
+    assert_eq!(harness.state().state.canvas.page, u32::try_from(last).unwrap());
+}
+
 fn wheel(
     harness: &mut Harness<'_, PdfxrayApp>,
     phase: TouchPhase,
@@ -407,4 +484,79 @@ fn a_fast_flick_to_the_end_of_a_panel_list_shows_no_empty_band_under_its_last_ro
             "{list}: at rest at {rest}, its end is {end}"
         );
     }
+}
+
+#[test]
+fn every_new_selection_grows_its_outline_in_and_it_then_stays_at_full_size_and_strength() {
+    // Screen rectangles to a hundredth of a point: the page's f64 box and the f32 screen differ
+    // in the last bits.
+    let hundredths = |r: Rect| {
+        let round = |v: f32| (v * 100.0).round() / 100.0;
+        Rect::from_min_max(
+            egui::pos2(round(r.min.x), round(r.min.y)),
+            egui::pos2(round(r.max.x), round(r.max.y)),
+        )
+    };
+    // The selection outline: 2 points of accent, inside the box.
+    let outlines = |harness: &Harness<'_, PdfxrayApp>| -> Vec<(Rect, egui::Color32)> {
+        let mut out = Vec::new();
+        for clipped in &harness.output().shapes {
+            if let egui::Shape::Rect(rect) = &clipped.shape
+                && rect.stroke.width == 2.0
+                && rect.stroke_kind == egui::StrokeKind::Inside
+            {
+                out.push((hundredths(rect.rect), rect.stroke.color));
+            }
+        }
+        out
+    };
+    let _guard = lock();
+    let mut harness = opened("tagged-simple", 1.0, true);
+    let boxes = harness.state_mut().state.tag_boxes(0);
+    let crop = harness
+        .state()
+        .state
+        .document
+        .as_ref()
+        .unwrap()
+        .doc
+        .page(0)
+        .unwrap()
+        .crop_box;
+    // Grown in: the box itself, in the full accent. 120 ms at 40 ms a step; well past it.
+    let grown = |harness: &mut Harness<'_, PdfxrayApp>| {
+        harness.run_steps(10);
+        outlines(harness)
+    };
+    // The box the canvas outlines for the selection, where page 1 is now, at 100 %.
+    #[allow(clippy::cast_possible_truncation)]
+    let selected = |harness: &Harness<'_, PdfxrayApp>| {
+        let page = page_rect(harness, 0);
+        let r = harness.state().state.selection_rect().unwrap().rect;
+        hundredths(Rect::from_min_max(
+            egui::pos2(
+                page.min.x + (r.x0 - crop.x0) as f32,
+                page.min.y + (crop.y1 - r.y1) as f32,
+            ),
+            egui::pos2(
+                page.min.x + (r.x1 - crop.x0) as f32,
+                page.min.y + (crop.y1 - r.y0) as f32,
+            ),
+        ))
+    };
+
+    harness.state_mut().state.select(boxes[0].id.clone());
+    let first = (grown(&mut harness), selected(&harness));
+    // Another selection starts over: its first frame is not yet at full size and strength.
+    harness.state_mut().state.select(boxes[1].id.clone());
+    harness.step();
+    let starting = outlines(&harness);
+    let second = (grown(&mut harness), selected(&harness));
+    motion::set_reduce_motion(true);
+
+    assert_eq!(first.0, [(first.1, tokens::ACCENT)]);
+    assert_eq!(starting.len(), 1);
+    assert_ne!(starting[0], (second.1, tokens::ACCENT));
+    // Smoke: it arrives at full size and strength, as the first one did.
+    assert_eq!(second.0, [(second.1, tokens::ACCENT)]);
 }

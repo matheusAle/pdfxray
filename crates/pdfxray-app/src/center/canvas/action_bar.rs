@@ -201,3 +201,34 @@ fn selection_button(ui: &mut Ui, state: &AppState, action: SelectionAction) -> b
     tooltip::named(response, action.label(), action.detail(), action.shortcut());
     clicked
 }
+
+#[cfg(test)]
+mod tests {
+    use pdfxray_core::NodeId;
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn show_in_tree_is_left_out_when_no_tree_lists_the_primary() {
+        // The document node is in no tree; page 1 is in the Pages list.
+        let mut state = AppState::default();
+        state.select(NodeId::Document);
+        state.select_additional(NodeId::Page(0));
+
+        assert_eq!(
+            selection_actions(&state),
+            [
+                SelectionAction::Isolate,
+                SelectionAction::Hide,
+                SelectionAction::CopyIds,
+                SelectionAction::Clear
+            ]
+        );
+        // Smoke: with the page as the primary, the bar offers it.
+        let mut state = AppState::default();
+        state.select(NodeId::Page(0));
+        state.select_additional(NodeId::Document);
+        assert_eq!(selection_actions(&state), SelectionAction::ALL);
+    }
+}

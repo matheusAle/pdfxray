@@ -78,3 +78,31 @@ pub(super) fn show(ui: &mut Ui, cx: &Cx<'_>, action: &mut Action) {
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::super::tests::{colour_of, fixture_state, inspector};
+    use crate::state::RailItem;
+    use crate::theme::tokens;
+    use pdfxray_core::NodeId;
+
+    #[test]
+    fn a_font_that_is_not_embedded_says_so_in_the_warning_colour() {
+        // minimal-one-page sets its text (op 3) in Helvetica, one of the standard 14: no program
+        // is embedded.
+        let harness = inspector(fixture_state(
+            "minimal-one-page",
+            RailItem::Content,
+            NodeId::Op { page: 0, ix: 3 },
+        ));
+
+        assert_eq!(colour_of(&harness, "not embedded"), tokens::WARN);
+        // Smoke: the rows around it are plain values.
+        assert_eq!(
+            [colour_of(&harness, "Helvetica"), colour_of(&harness, "/Type1")],
+            [tokens::TEXT, tokens::TEXT]
+        );
+    }
+}

@@ -167,3 +167,60 @@ pub(super) fn margin_point(page: UiRect, y: f32, inset: f32) -> Pos2 {
         y.clamp(page.min.y + inset, page.max.y - inset),
     )
 }
+
+#[cfg(test)]
+#[allow(clippy::float_cmp)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn a_target_inside_the_box_gives_its_centre() {
+        let rect = UiRect::from_min_max(pos2(0.0, 0.0), pos2(20.0, 10.0));
+
+        assert_eq!(edge_toward(rect, pos2(15.0, 2.0)), pos2(10.0, 5.0));
+        // Smoke: a target outside leaves through the edge facing it.
+        assert_eq!(edge_toward(rect, pos2(30.0, 5.0)), pos2(20.0, 5.0));
+    }
+
+    #[test]
+    fn a_connector_to_another_page_leaves_inset_from_the_right_edge_and_inside_the_page() {
+        let page = UiRect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 200.0));
+
+        assert_eq!(
+            [-10.0, 50.0, 300.0].map(|y| margin_point(page, y, 5.0)),
+            [pos2(95.0, 5.0), pos2(95.0, 50.0), pos2(95.0, 195.0)]
+        );
+    }
+
+    /// The segments `style` draws from (0, 0) to (20, 0).
+    fn segments(style: LineStyle) -> Vec<[Pos2; 2]> {
+        let ctx = egui::Context::default();
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            line(ui.painter(), pos2(0.0, 0.0), pos2(20.0, 0.0), Color32::RED, style);
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                Shape::LineSegment { points, .. } => Some(*points),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_dotted_connector_is_dots_of_1_5_points_4_points_apart() {
+        let dash = |from: f32, to: f32| [pos2(from, 0.0), pos2(to, 0.0)];
+
+        assert_eq!(
+            segments(LineStyle::Dotted),
+            [dash(0.0, 1.5), dash(5.5, 7.0), dash(11.0, 12.5), dash(16.5, 18.0)]
+        );
+        // Smoke: dashed is 6 on, 4 off; solid is one segment.
+        assert_eq!(segments(LineStyle::Dashed), [dash(0.0, 6.0), dash(10.0, 16.0)]);
+        assert_eq!(segments(LineStyle::Solid), [dash(0.0, 20.0)]);
+    }
+}

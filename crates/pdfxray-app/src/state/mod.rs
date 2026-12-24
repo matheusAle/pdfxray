@@ -501,3 +501,23 @@ pub(crate) fn describe(error: &dyn Error) -> String {
     }
     text
 }
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::test_support::install_two_overlapping_pages;
+
+    #[test]
+    fn without_a_document_there_is_no_page() {
+        let mut state = AppState::default();
+
+        state.go_to_page(0);
+
+        assert_eq!((state.page_count(), state.canvas.scroll_to), (0, None));
+        // Smoke: a two-page file has two.
+        install_two_overlapping_pages(&mut state);
+        assert_eq!(state.page_count(), 2);
+    }
+}

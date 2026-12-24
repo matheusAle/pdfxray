@@ -24,6 +24,7 @@ use egui::epaint::{ClippedShape, Shape};
 use egui::{Key, Modifiers, Role};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
+use pdfxray_app::components::focus;
 use pdfxray_app::inspector::table;
 use pdfxray_app::theme::tokens;
 use pdfxray_app::{DrawerTab, PdfxrayApp};
@@ -141,6 +142,58 @@ fn a_selected_table_shows_its_grid_and_marks_without_connectors_and_a_click_on_a
     assert_eq!(harness.state().state.selection.primary().cloned(), Some(elem(22)));
     // Now it has its connectors as well.
     assert_eq!(connectors(&harness).len(), 3);
+}
+
+#[test]
+fn the_mark_of_a_cell_without_a_header_is_a_live_button_with_a_disc_under_the_pointer_and_a_ring() {
+    let mut harness = opened("table-headers-ids");
+    // The table: its one cell without a header, the TD `1.1`, carries the 14-point mark.
+    select(&mut harness, elem(8));
+    let mark = the(&harness, Region::Center, Role::Button, "No header: 1.1");
+    assert!(!mark.accesskit_node().is_disabled());
+    let mark = mark.rect();
+    let hover_discs = |harness: &App| -> Vec<(egui::Pos2, f32)> {
+        painted(harness)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Circle(c) if c.fill == tokens::WARN.gamma_multiply(0.25) => Some((c.center, c.radius)),
+                _ => None,
+            })
+            .collect()
+    };
+    let rings = |harness: &App| -> Vec<(egui::Rect, f32)> {
+        painted(harness)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(r)
+                    if r.stroke.color == tokens::ACCENT
+                        && r.stroke.width == focus::RING_WIDTH
+                        && r.rect.center() == mark.center() =>
+                {
+                    Some((r.rect, f32::from(r.corner_radius.nw)))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    harness.remove_cursor();
+    settle(&mut harness);
+    assert_eq!(hover_discs(&harness), []);
+
+    // Under the pointer an amber disc fills the mark, edge to edge.
+    harness.hover_at(mark.center());
+    settle(&mut harness);
+    assert_eq!(hover_discs(&harness), [(mark.center(), mark.width() / 2.0)]);
+
+    // With the keyboard on it, the ring stands two points off the disc, its radius grown by them.
+    harness.remove_cursor();
+    assert_eq!(rings(&harness), []);
+    the(&harness, Region::Center, Role::Button, "No header: 1.1").focus();
+    settle(&mut harness);
+    let (at, radius) = focus::ring_rect(mark, mark.width() / 2.0);
+    assert_eq!(rings(&harness), [(at, radius)]);
+    // Smoke: the pointer has left, so the disc has gone with it.
+    assert_eq!(hover_discs(&harness), []);
 }
 
 /// The shapes painted last frame, flattened, in paint order.
@@ -699,6 +752,40 @@ fn hovering_a_th_chip_echoes_its_cells_until_the_pointer_leaves() {
     harness.hover_at(corner.center());
     settle(&mut harness);
     assert_eq!(echo_bands(&harness), 2);
+}
+
+#[test]
+fn the_echo_of_a_hovered_header_lies_over_the_boxes_and_under_the_chips() {
+    let mut harness = opened("table-scope-conflict");
+    boxes_on(&mut harness);
+    // The corner TH heads cells beside it and below it: its echo is two bands.
+    let corner = the(&harness, Region::Center, Role::Button, "TH · Both · declared").rect();
+    harness.hover_at(corner.center());
+    settle(&mut harness);
+    // The layers of the table's overlay in paint order, each run of one kind once: its boxes
+    // (outlined 1.5 in the table colour), the echo, then the chips (filled in it).
+    let layers = |harness: &App| -> Vec<&'static str> {
+        let near = tokens::ROLE_TABLE.gamma_multiply(0.25);
+        let mut layers: Vec<&str> = painted(harness)
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(r) if r.stroke.width == 1.5 && r.stroke.color == tokens::ROLE_TABLE => {
+                    Some("boxes")
+                }
+                Shape::Rect(r) if r.fill == tokens::ROLE_TABLE && r.stroke.width == 1.0 => Some("chips"),
+                Shape::Mesh(mesh) if mesh.vertices.iter().any(|v| v.color == near) => Some("echo"),
+                _ => None,
+            })
+            .collect();
+        layers.dedup();
+        layers
+    };
+
+    assert_eq!(layers(&harness), ["boxes", "echo", "chips"]);
+    // Smoke: the pointer gone, the echo goes and the boxes and chips stay.
+    harness.remove_cursor();
+    settle(&mut harness);
+    assert_eq!(layers(&harness), ["boxes", "chips"]);
 }
 
 #[test]

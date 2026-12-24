@@ -140,3 +140,26 @@ impl AppState {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn two_spellings_of_one_file_name_the_same_file() {
+        let file = pdfxray_fixtures::pdf_path("minimal-one-page");
+        let folder = file.parent().unwrap();
+        // Into the folder's parent and back down: other text, the same file.
+        let detour = folder
+            .join("..")
+            .join(folder.file_name().unwrap())
+            .join(file.file_name().unwrap());
+
+        assert_ne!(detour, file);
+        assert_eq!((same_file(&detour, &file), same_file(&file, &file)), (true, true));
+        // Smoke: another file is another file.
+        assert!(!same_file(&file, &pdfxray_fixtures::pdf_path("long-doc")));
+    }
+}

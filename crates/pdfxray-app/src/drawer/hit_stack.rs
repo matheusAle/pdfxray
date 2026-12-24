@@ -239,3 +239,117 @@ fn sequence_detail(seq: &MarkedSeq) -> String {
         format!("/{} <<{}>> BDC … EMC", seq.tag, properties.join(" "))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use pdfxray_core::BoxKind;
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::test_support::fixture;
+
+    fn entry(id: NodeId, label: &str) -> HitEntry {
+        HitEntry {
+            id,
+            label: label.to_owned(),
+            kind: String::new(),
+        }
+    }
+
+    #[test]
+    fn an_image_drawn_by_do_is_named_with_its_resource_and_other_operators_keep_their_name() {
+        // `images` page 1 draws its images with `Do`; its first operator is a `q`.
+        let doc = fixture("images");
+        let ops = &doc.captured(0).unwrap().ops;
+        let draw = ops.iter().find(|op| op.operator == "Do").unwrap();
+        let other = ops
+            .iter()
+            .find(|op| op.operator != "Do" && !op.operands.is_empty())
+            .unwrap();
+
+        let drawn = line(&doc, &entry(NodeId::Op { page: 0, ix: draw.ix }, "Do"), false);
+        let plain = line(
+            &doc,
+            &entry(
+                NodeId::Op {
+                    page: 0,
+                    ix: other.ix,
+                },
+                &other.operator,
+            ),
+            false,
+        );
+
+        assert_eq!(
+            [
+                (drawn.label.as_str(), drawn.warn),
+                (plain.label.as_str(), plain.warn)
+            ],
+            [("Do /Im1", false), (other.operator.as_str(), false)]
+        );
+        // Smoke: both say where they are in the page's content.
+        assert!(
+            drawn.detail.starts_with(&format!("op #{} · stream ", draw.ix)),
+            "{drawn:?}"
+        );
+    }
+
+    #[test]
+    fn a_glyph_reads_as_its_character_and_code_point_and_is_no_warning() {
+        // The first glyph of `minimal-one-page`: the `H` of its line of text.
+        let doc = fixture("minimal-one-page");
+        let op = doc
+            .captured(0)
+            .unwrap()
+            .ops
+            .iter()
+            .find(|op| op.item_count > 0 && op.operator == "Tj")
+            .unwrap()
+            .ix;
+        let glyph = NodeId::Glyph {
+            page: 0,
+            op,
+            glyph: 0,
+        };
+
+        let line = line(&doc, &entry(glyph, "glyph"), false);
+
+        assert_eq!(
+            line,
+            HitLine {
+                icon: Icon::Font,
+                label: "'H'".to_owned(),
+                detail: format!("glyph 0 · U+0048 · op #{op}"),
+                warn: false,
+            }
+        );
+    }
+
+    #[test]
+    fn a_page_box_reads_as_its_own_rectangle() {
+        // Page 3 of `page-boxes`: its TrimBox [150 150 250 250] lies outside its MediaBox
+        // [0 0 200 200].
+        let doc = fixture("page-boxes");
+        let trim = NodeId::PageBox {
+            page: 2,
+            kind: BoxKind::Trim,
+        };
+
+        let line = line(&doc, &entry(trim, "TrimBox"), false);
+
+        assert_eq!(
+            (line.label.as_str(), line.detail.as_str(), line.warn),
+            ("TrimBox", "[150 150 250 250]", false)
+        );
+        // Smoke: its MediaBox reads as the media box.
+        let media = NodeId::PageBox {
+            page: 2,
+            kind: BoxKind::Media,
+        };
+        assert_eq!(line_detail(&doc, media), "[0 0 200 200]");
+    }
+
+    fn line_detail(doc: &Document, id: NodeId) -> String {
+        line(doc, &entry(id, ""), false).detail
+    }
+}

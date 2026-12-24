@@ -246,3 +246,36 @@ fn the_nodes_of_a_rule_are_tree_rows_and_every_row_of_the_list_shows_a_hand() {
     let beside = egui::pos2(common::WINDOW.x - 400.0, font.center().y);
     assert_ne!(cursor_at(&mut harness, beside), egui::CursorIcon::PointingHand);
 }
+
+#[test]
+fn a_badge_on_the_page_is_a_button_assistive_tech_can_press() {
+    let fake = FakeValidator::ready();
+    let mut harness = app_with(&fake);
+    // orphan-mcid fails four checks; one of them, 7.1-3, has a box on page 1.
+    open_fixture(&mut harness, "orphan-mcid");
+    common::validate_from_the_rail(&mut harness);
+    wait_for_render(&mut harness);
+
+    let badges: Vec<(String, bool)> = nodes_in(&harness, Region::Center, Role::Button)
+        .into_iter()
+        .filter_map(|node| {
+            let name = node.accesskit_node().label()?;
+            name.starts_with("× ")
+                .then(|| (name, node.accesskit_node().is_disabled()))
+        })
+        .collect();
+
+    assert_eq!(
+        badges,
+        [(
+            "× 7.1-3 · Content is neither tagged nor an artifact".to_owned(),
+            false
+        )]
+    );
+    // Smoke: the navigator's rows of the findings are live buttons too.
+    assert!(
+        !the(&harness, Region::Navigator, Role::Button, "MCID 1 p1")
+            .accesskit_node()
+            .is_disabled()
+    );
+}

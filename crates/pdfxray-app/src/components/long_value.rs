@@ -711,4 +711,259 @@ mod tests {
         // Smoke: the count follows the items.
         assert_eq!(item_noun(text, &array_items(text)), ("item", "items"));
     }
+
+    #[test]
+    #[expect(
+        clippy::single_range_in_vec_init,
+        reason = "one line: a list of one byte range"
+    )]
+    fn empty_brackets_keep_their_kind_and_an_empty_array_has_no_indent() {
+        assert_eq!(
+            ["[]", "()", "<>"].map(kind_of),
+            [Kind::Array, Kind::Literal, Kind::Hex]
+        );
+
+        // No item to hang the lines under: no indent.
+        assert_eq!(
+            wrap("[ ]", 10.0, false, chars),
+            Wrapped {
+                lines: vec![0..3],
+                indent: 0.0,
+                fold: None,
+            }
+        );
+        // Smoke: one item hangs the lines after the bracket.
+        assert_eq!(
+            wrap("[1]", 10.0, false, chars),
+            Wrapped {
+                lines: vec![0..3],
+                indent: 1.0,
+                fold: None,
+            }
+        );
+    }
+
+    #[test]
+    fn one_value_past_three_lines_folds_in_the_singular_and_counts_the_fold_line() {
+        // 31 items: ten on each of three lines, the last one folded.
+        let text = widths(31);
+
+        let wrapped = wrap(&text, 40.0, false, chars);
+
+        assert_eq!(
+            wrapped.fold,
+            Some(Fold {
+                more: "1 more value".to_owned(),
+                closer: "]",
+                count: "31 numbers".to_owned(),
+            })
+        );
+        assert_eq!(wrapped.line_count(), FOLD_AFTER + 1);
+        // Smoke: a value that fits in three lines has no fold line.
+        assert_eq!(wrap(&widths(29), 40.0, false, chars).line_count(), 3);
+    }
+
+    #[test]
+    fn an_array_of_one_item_too_long_for_three_lines_names_it_in_the_singular() {
+        // One string of 28 characters in a column of 8.
+        let text = "[(abcdefghijklmnopqrstuvwxyz)]";
+
+        let wrapped = wrap(text, 8.0, false, chars);
+
+        assert_eq!(shown(text, &wrapped), ["[(abcdef", "ghijklm", "nopqrst"]);
+        assert_eq!(
+            wrapped.fold,
+            Some(Fold {
+                more: "1 more value".to_owned(),
+                closer: "]",
+                count: "1 string".to_owned(),
+            })
+        );
+        // Smoke: unfolded, every character is on a line.
+        let open = wrap(text, 8.0, true, chars);
+        assert_eq!((shown(text, &open).concat(), open.fold), (text.to_owned(), None));
+    }
+
+    #[test]
+    fn items_back_to_back_fold_from_the_first_one_not_shown() {
+        // Five strings without a space between them, one per line.
+        let text = "[(a)(b)(c)(d)(e)]";
+
+        let wrapped = wrap(text, 4.0, false, chars);
+
+        assert_eq!(
+            wrapped,
+            Wrapped {
+                lines: vec![0..4, 4..7, 7..10],
+                indent: 1.0,
+                fold: Some(Fold {
+                    more: "2 more values".to_owned(),
+                    closer: "]",
+                    count: "5 strings".to_owned(),
+                }),
+            }
+        );
+        // Smoke: the lines are the first three strings.
+        assert_eq!(shown(text, &wrapped), ["[(a)", "(b)", "(c)"]);
+    }
+
+    #[test]
+    fn items_of_one_kind_are_named_by_it() {
+        let noun = |text: &str| item_noun(text, &array_items(text));
+
+        assert_eq!(
+            [
+                "[(a) <0F>]",
+                "[/A /B]",
+                "[[1] [2]]",
+                "[<</A 1>> <<>>]",
+                "[1 0 R 2 0 R]",
+                "[1 2.5]",
+                "[true false]",
+            ]
+            .map(noun),
+            [
+                ("string", "strings"),
+                ("name", "names"),
+                ("array", "arrays"),
+                ("dictionary", "dictionaries"),
+                ("reference", "references"),
+                ("number", "numbers"),
+                ("item", "items"),
+            ]
+        );
+        // Smoke: two kinds are items.
+        assert_eq!(noun("[(a) 1]"), ("item", "items"));
+    }
+
+    #[test]
+    fn the_opening_bracket_takes_room_on_the_first_line() {
+        // `[12 34]` is seven wide: in six, the second item goes to the next line.
+        let text = "[12 34]";
+
+        assert_eq!(shown(text, &wrap(text, 6.0, false, chars)), ["[12", "34]"]);
+        // Smoke: in seven it is one line.
+        assert_eq!(shown(text, &wrap(text, 7.0, false, chars)), ["[12 34]"]);
+    }
+
+    #[test]
+    fn a_string_breaks_between_words_only() {
+        let text = "(ab cd)";
+
+        assert_eq!(shown(text, &wrap(text, 5.0, false, chars)), ["(ab", "cd)"]);
+        // Smoke: in seven it is one line.
+        assert_eq!(shown(text, &wrap(text, 7.0, false, chars)), ["(ab cd)"]);
+    }
+
+    #[test]
+    fn a_hex_string_keeps_its_closing_bracket_on_its_last_digit() {
+        let text = "<0A1B>";
+
+        // `<0A1B` would fit in five, but `>` never goes to a line of its own.
+        assert_eq!(shown(text, &wrap(text, 5.0, false, chars)), ["<0A1", "B>"]);
+        // Smoke: in six it is one line.
+        assert_eq!(shown(text, &wrap(text, 6.0, false, chars)), ["<0A1B>"]);
+    }
+
+    #[test]
+    fn a_one_byte_hex_string_folded_in_a_column_narrower_than_a_digit_counts_one_byte() {
+        // A column of 1: one character per line, so the fourth line would be `>`.
+        let text = "<0A>";
+
+        let wrapped = wrap(text, 1.0, false, chars);
+
+        assert_eq!(shown(text, &wrapped), ["<", "0", "A"]);
+        assert_eq!(
+            wrapped.fold,
+            Some(Fold {
+                more: "0 more bytes".to_owned(),
+                closer: ">",
+                count: "1 byte".to_owned(),
+            })
+        );
+        // Smoke: two bytes are bytes.
+        let two = wrap("<0A1B>", 1.0, false, chars).fold.expect("folded");
+        assert_eq!(two.count, "2 bytes");
+    }
+
+    #[test]
+    fn a_character_wider_than_the_column_takes_a_line_of_its_own_and_no_empty_one() {
+        let text = "ab";
+
+        let wrapped = wrap(text, 0.5, false, chars);
+
+        assert_eq!(
+            wrapped,
+            Wrapped {
+                lines: vec![0..1, 1..2],
+                indent: 0.0,
+                fold: None,
+            }
+        );
+        // Smoke: in a column of 2 the word is one line.
+        assert_eq!(shown(text, &wrap(text, 2.0, false, chars)), ["ab"]);
+    }
+
+    #[test]
+    fn a_reference_is_two_integers_then_r() {
+        let text = "[/A 0 R 1 2.5 R 7 0 R]";
+
+        let items: Vec<&str> = array_items(text).into_iter().map(|r| &text[r]).collect();
+
+        assert_eq!(items, ["/A", "0", "R", "1", "2.5", "R", "7 0 R"]);
+        // Smoke: two integers and R are one item.
+        let one = "[12 0 R]";
+        let items: Vec<&str> = array_items(one).into_iter().map(|r| &one[r]).collect();
+        assert_eq!(items, ["12 0 R"]);
+    }
+
+    #[test]
+    fn escaped_and_nested_brackets_stay_inside_their_item() {
+        let text = r"[(a\)b) (c(d)e) [[1] 2] <</D <</E 1>> >> 9]";
+
+        let items: Vec<&str> = array_items(text).into_iter().map(|r| &text[r]).collect();
+
+        assert_eq!(items, [r"(a\)b)", "(c(d)e)", "[[1] 2]", "<</D <</E 1>> >>", "9"]);
+        // Smoke: an inner array left open ends at the outer bracket, which stays outside it.
+        let open = "[[1 2]";
+        let items: Vec<&str> = array_items(open).into_iter().map(|r| &open[r]).collect();
+        assert_eq!(items, ["[1 2"]);
+    }
+
+    #[test]
+    fn the_fold_button_is_an_enabled_button_named_by_what_it_hides() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let fold = Fold {
+            more: "194 more values".to_owned(),
+            closer: "]",
+            count: "224 numbers".to_owned(),
+        };
+        let id = Id::unique("fold-test");
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(400.0, 60.0))
+            .with_context_setup(crate::theme::install)
+            .build_ui(|ui| {
+                fold_line(
+                    ui,
+                    id,
+                    10.0,
+                    30.0,
+                    &fold,
+                    fonts::mono(tokens::mono::BODY),
+                    tokens::TEXT,
+                );
+            });
+        harness.run();
+
+        let button = harness.get_by_role_and_label(Role::Button, "194 more values");
+        assert_eq!(
+            (button.accesskit_node().is_disabled(), button.rect().min),
+            (false, pos2(10.0, 30.0 - BUTTON_H / 2.0))
+        );
+        // Smoke: a click unfolds the value.
+        button.click();
+        harness.run();
+        assert!(is_unfolded(&harness.ctx, id));
+    }
 }

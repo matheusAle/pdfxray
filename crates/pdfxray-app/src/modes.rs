@@ -707,6 +707,87 @@ mod tests {
     }
 
     #[test]
+    fn isolating_under_the_stepper_keeps_the_operator_it_stopped_at() {
+        let doc = fixture("graphics-state");
+        let mut view = ViewMode {
+            stepper: true,
+            step: OpPosition::new(0, 4),
+            ..ViewMode::default()
+        };
+        // The isolated operators include the stepper's own, 4.
+        view.isolation = Some(isolation(IsolateMode::Only, &[2, 4, 9]));
+
+        assert_eq!(
+            view.content_filter(&doc, 0),
+            ContentFilter::Only([2, 4].into_iter().collect())
+        );
+        // Smoke: a step before 4 leaves it out.
+        view.step = OpPosition::new(0, 3);
+        assert_eq!(
+            view.content_filter(&doc, 0),
+            ContentFilter::Only([2].into_iter().collect())
+        );
+    }
+
+    #[test]
+    fn the_heat_map_legend_shows_the_colours_the_renderer_tints_with() {
+        let opaque = |[r, g, b]: [u8; 3]| [r, g, b, 255];
+
+        assert_eq!(
+            heatmap_legend(),
+            [
+                LegendEntry::one("Soft mask", opaque(HEAT_SOFT_MASK)),
+                LegendEntry::one("Blend mode", opaque(HEAT_BLEND)),
+                // From alpha just under 1 (amber) to alpha 0 (red), as the tint ramps.
+                LegendEntry {
+                    label: "Alpha below 1",
+                    colors: vec![[255, 200, 0, 255], [255, 0, 0, 255]],
+                },
+            ]
+        );
+        // Smoke: the soft mask's colour is the renderer's blue, channel for channel.
+        assert_eq!(heatmap_legend()[0].colors, [[30, 60, 220, 255]]);
+    }
+
+    /// A one-page file whose content is one operator, `n`, which paints nothing.
+    fn one_operator_file() -> Document {
+        use pdfxray_fixtures::writer::{PdfVersion, PdfWriter, Trailer};
+        let mut w = PdfWriter::new(PdfVersion::V1_7);
+        w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        w.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        w.object(
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+        );
+        w.stream(4, "", b"n");
+        w.finish_table(&Trailer::new(1)).unwrap();
+        Document::from_bytes("one-op.pdf", w.into_output().unwrap().bytes).unwrap()
+    }
+
+    #[test]
+    fn paint_order_needs_a_document_with_at_least_one_operator() {
+        let mut state = AppState::default();
+        // No document: nothing to step through.
+        let without = (state.op_total(), ViewTool::PaintOrder.available(&state));
+        state.install(
+            one_operator_file(),
+            std::path::Path::new("one-op.pdf"),
+            Duration::ZERO,
+            false,
+        );
+        let with_one = (state.op_total(), ViewTool::PaintOrder.available(&state));
+
+        assert_eq!(without, (0, false));
+        assert_eq!(with_one, (1, true));
+        // Smoke: the stepper's last position is that one operator, and none without a document.
+        assert_eq!(state.last_step_index_of(pdfxray_core::diff::Side::A), Some(0));
+        assert_eq!(
+            AppState::default().last_step_index_of(pdfxray_core::diff::Side::A),
+            None
+        );
+    }
+
+    #[test]
     fn legends_list_the_palette_of_their_mode() {
         let labels = |by, invisible| {
             legend_entries(by, invisible)

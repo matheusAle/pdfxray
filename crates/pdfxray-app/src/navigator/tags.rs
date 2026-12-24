@@ -101,3 +101,70 @@ pub(super) fn count(state: &AppState) -> Option<usize> {
 pub(super) fn ui(ui: &mut Ui, state: &mut AppState) {
     tree_body(ui, state, NavTree::Core(TreeKind::Tags), &[], NO_STRUCTURE);
 }
+
+#[cfg(test)]
+mod tests {
+    use pdfxray_core::ObjRef;
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::state::derived::RoleMapEntry;
+
+    fn entry(role: &str, standard: &str, namespace: &str) -> RoleMapEntry {
+        RoleMapEntry {
+            role: role.to_owned(),
+            standard: standard.to_owned(),
+            namespace: Some(namespace.to_owned()),
+        }
+    }
+
+    #[test]
+    fn a_mapped_type_names_the_namespace_of_its_own_mapping() {
+        // Heading1 maps to H1 in one namespace and to H2 in another; Title maps to H2 too.
+        let mut index = TagIndex::default();
+        index.role_map = vec![
+            entry("Heading1", "H1", "pdf2 ns"),
+            entry("Title", "H2", "pdf1 ns"),
+            entry("Heading1", "H2", "custom ns"),
+        ];
+
+        assert_eq!(
+            [
+                role_map_text(Some(&index), "Heading1", "H2"),
+                role_map_text(Some(&index), "Heading1", "H1"),
+                role_map_text(Some(&index), "Title", "H2"),
+            ],
+            [
+                "Heading1 → H2 (custom ns)",
+                "Heading1 → H1 (pdf2 ns)",
+                "Title → H2 (pdf1 ns)",
+            ]
+        );
+        // Smoke: a mapping the index does not list has no namespace.
+        assert_eq!(role_map_text(Some(&index), "Title", "H1"), "Title → H1");
+    }
+
+    #[test]
+    fn an_object_reference_in_the_tags_is_a_quiet_content_reference() {
+        let doc = crate::test_support::fixture("tagged-simple");
+        let objr = TreeNode::leaf(NodeId::Object(ObjRef::new(9, 0)), "9 0 obj");
+
+        let quiet = decor(&doc, None, &objr);
+
+        assert_eq!(
+            (
+                quiet.content_ref,
+                quiet.label,
+                quiet.detail,
+                quiet.dot,
+                quiet.right,
+                quiet.search
+            ),
+            (true, None, None, None, Vec::new(), String::new())
+        );
+        // Smoke: a marked-content reference is one too, and names its page.
+        let mcr = TreeNode::leaf(NodeId::MarkedContent { page: 0, mcid: 0 }, "MCID 0");
+        let marked = decor(&doc, None, &mcr);
+        assert_eq!((marked.content_ref, marked.detail), (true, Some("p1".to_owned())));
+    }
+}

@@ -120,6 +120,49 @@ mod tests {
     }
 
     #[test]
+    fn the_line_is_an_enabled_button_that_lists_the_rows_once_clicked() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(340.0, 200.0))
+            .with_context_setup(crate::theme::install)
+            .build_ui(|ui| show(ui, "test", &graphics()));
+        harness.run();
+        let state = |harness: &egui_kittest::Harness<'_>| {
+            let line = harness.get_by_role_and_label(Role::Button, "3 default values");
+            let line = line.accesskit_node();
+            (line.is_disabled(), line.toggled())
+        };
+        let rows = |harness: &egui_kittest::Harness<'_>| -> Vec<String> {
+            harness
+                .query_all_by_role(Role::ListItem)
+                .filter_map(|row| row.accesskit_node().label())
+                .collect()
+        };
+
+        assert_eq!(
+            (state(&harness), rows(&harness)),
+            ((false, Some(egui::accesskit::Toggled::False)), vec![])
+        );
+        // Smoke: a click opens it on the rows.
+        harness
+            .get_by_role_and_label(Role::Button, "3 default values")
+            .click();
+        harness.run();
+        assert_eq!(
+            (state(&harness), rows(&harness)),
+            (
+                (false, Some(egui::accesskit::Toggled::True)),
+                vec![
+                    "Blend: Normal".to_owned(),
+                    "Alpha: ca 1.0 · CA 1.0".to_owned(),
+                    "SMask: None".to_owned()
+                ]
+            )
+        );
+    }
+
+    #[test]
     fn the_line_counts_and_names_the_defaults() {
         assert_eq!(
             line(&graphics()),

@@ -815,3 +815,87 @@ fn a_by_role_row_reads_tag_count_and_only_as_one_group_from_the_tag() {
     assert!(only.max.x < tag.min.x + 160.0, "{tag:?} {only:?}");
     assert!(harness.ctx.content_rect().max.x - only.max.x > 100.0, "{only:?}");
 }
+
+#[test]
+fn two_selected_nodes_already_get_the_bar_of_a_selection() {
+    let mut harness = opened("struct-rich", "Content", LayerMode::Tags);
+    harness.state_mut().state.select(elem(H1));
+    harness.state_mut().state.select_additional(elem(P));
+    settle(&mut harness);
+
+    assert_eq!(
+        bar(&harness),
+        [
+            "Isolate",
+            "Hide",
+            "Show in tree",
+            "Copy ids",
+            "Clear selection (Esc)"
+        ]
+    );
+    assert!(has_label(&harness, "2 elements"));
+    // Smoke: one node alone has the bar of a node, without the count.
+    harness.state_mut().state.select(elem(H1));
+    settle(&mut harness);
+    assert!(!has_label(&harness, "2 elements"));
+}
+
+#[test]
+fn the_count_on_the_bar_of_a_selection_is_not_text_to_select() {
+    let mut harness = opened("struct-rich", "Content", LayerMode::Tags);
+    drag(&mut harness, EMPTY, ACROSS, Modifiers::NONE);
+    let count = the(&harness, Region::Center, Role::Label, "3 elements").rect();
+
+    harness.hover_at(count.center());
+    harness.run();
+
+    assert_eq!(
+        harness.output().platform_output.cursor_icon,
+        egui::CursorIcon::Default
+    );
+    // Smoke: the button beside it is a hand.
+    harness.hover_at(bar_button(&harness, "Copy ids").rect().center());
+    harness.run();
+    assert_eq!(
+        harness.output().platform_output.cursor_icon,
+        egui::CursorIcon::PointingHand
+    );
+}
+
+#[test]
+fn a_click_on_the_badge_of_the_group_goes_through_to_the_page() {
+    let mut harness = opened("struct-rich", "Content", LayerMode::Tags);
+    drag(&mut harness, EMPTY, ACROSS, Modifiers::NONE);
+    assert_eq!(selected(&harness), [elem(P), elem(FIGURE), elem(CELL)]);
+    let badge = the(&harness, Region::Center, Role::Label, "3 selected").rect();
+
+    click_with(&mut harness, badge.center(), Modifiers::NONE);
+
+    // The badge sits over the page above the group: the click picks the page there.
+    assert_eq!(selected(&harness), [NodeId::Page(0)]);
+    // Smoke: the group and its badge went with the selection.
+    assert!(!has_label(&harness, "3 selected"));
+}
+
+#[test]
+fn shift_click_on_a_tag_box_adds_what_is_under_the_pointer_instead_of_picking_the_box() {
+    let mut harness = opened("struct-rich", "Content", LayerMode::Tags);
+    harness.state_mut().state.canvas.view.show.all_boxes = true;
+    settle(&mut harness);
+    let heading = at(&harness, Point::new(60.0, 365.0));
+    let figure = at(&harness, Point::new(60.0, 270.0));
+
+    // A plain click inside a tag box picks its element.
+    click_with(&mut harness, heading, Modifiers::NONE);
+    assert_eq!(selected(&harness), [elem(H1)]);
+    // With Shift the click adds what is under the pointer, the Figure's marked content, as it
+    // does without the boxes; it does not pick the Figure's box alone.
+    click_with(&mut harness, figure, Modifiers::SHIFT);
+
+    assert_eq!(
+        selected(&harness),
+        [elem(H1), NodeId::MarkedContent { page: 0, mcid: 2 }]
+    );
+    // Smoke: the primary stays the heading.
+    assert_eq!(primary(&harness), Some(elem(H1)));
+}

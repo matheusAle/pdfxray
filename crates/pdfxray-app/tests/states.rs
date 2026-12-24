@@ -800,3 +800,154 @@ fn the_encrypt_table_sets_each_value_on_the_baseline_of_its_label() {
     let (first, second) = (baseline_of(&harness, "Filter"), baseline_of(&harness, "Version"));
     assert!((second - first - 28.0).abs() < 8.0, "{first} {second}");
 }
+
+/// Where the text `text` is drawn, in window coordinates.
+fn text_rect(harness: &Harness<'_, PdfxrayApp>, text: &str) -> egui::Rect {
+    fn find(shape: &egui::Shape, text: &str) -> Option<egui::Rect> {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, text)),
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+            }
+            _ => None,
+        }
+    }
+    harness
+        .output()
+        .shapes
+        .iter()
+        .find_map(|clipped| find(&clipped.shape, text))
+        .unwrap_or_else(|| panic!("no text {text:?}"))
+}
+
+#[test]
+fn the_cancel_button_of_the_opening_card_is_enabled_and_frames_its_word() {
+    let mut harness = app();
+    let held = Arc::new(AtomicBool::new(true));
+    let _seen = opening_long_doc(&mut harness, &held);
+
+    let button = harness.get_by_label(opening::CANCEL_LABEL);
+    let (frame, word) = (button.rect(), text_rect(&harness, opening::CANCEL_LABEL));
+    let enabled = !button.accesskit_node().is_disabled();
+
+    // Four points of the button on either side of the word.
+    assert!(enabled, "Cancel is disabled");
+    let margins = (word.min.x - frame.min.x, frame.max.x - word.max.x);
+    assert!(
+        (margins.0 - 4.0).abs() < 0.01 && (margins.1 - 4.0).abs() < 0.01,
+        "{margins:?}: {frame:?} around {word:?}"
+    );
+    // Smoke: the note is left of the button, on the same row.
+    let note = text_rect(&harness, opening::PAGES_NOTE);
+    assert!(
+        note.max.x < frame.min.x && (note.center().y - frame.center().y).abs() < 1.0,
+        "{note:?} {frame:?}"
+    );
+    held.store(false, Ordering::SeqCst);
+    wait_for_open(&mut harness);
+}
+
+#[test]
+fn a_long_recent_file_name_stops_short_of_the_tag_chip() {
+    // A name far longer than the row, of narrow letters, so it is cut close to its limit: the
+    // row is 560 wide; the time takes 84 at 12 from the right, the chip 64 at 16 before it, and
+    // the name stops 8 before the chip's column: 376 from the row's left edge.
+    let data = scratch("recents-long");
+    let home = scratch("recents-long-home");
+    let name = format!("{}.pdf", "i".repeat(400));
+    let file = put(&home, "Documents/long.pdf", "struct-rich");
+    std::fs::write(
+        data.join("recents.json"),
+        serde_json::json!({"files": [json_of(&file, &name, 2, true, NOW - 120)]}).to_string(),
+    )
+    .unwrap();
+
+    let harness = app_with_recents(&data, &home);
+
+    let row = harness.get_by_label(&empty::recent_label(&name)).rect();
+    let label = |starts: &str| {
+        harness
+            .query_all_by_role(Role::Label)
+            .find(|node| node.value().is_some_and(|text| text.starts_with(starts)))
+            .unwrap_or_else(|| panic!("no label {starts:?}"))
+            .rect()
+    };
+    let shown = label("iiii");
+
+    // It starts 40 in, after the icon, and is cut within a letter of its limit.
+    let (left, right) = (shown.min.x - row.min.x, shown.max.x - row.min.x);
+    assert!(
+        (left - 40.0).abs() < 0.01 && right <= 376.0 && right > 372.0,
+        "the name spans {left}..{right} of the row"
+    );
+    // Smoke: the chip still shows, right of the name.
+    let chip = label("Tagged");
+    assert!(chip.min.x > shown.max.x, "{chip:?} after {shown:?}");
+    std::fs::remove_dir_all(&data).ok();
+    std::fs::remove_dir_all(&home).ok();
+}
+
+/// Every shape of the last frame, groups flattened.
+fn painted(harness: &Harness<'_, PdfxrayApp>) -> Vec<egui::Shape> {
+    fn flatten(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| flatten(shape, out)),
+            other => out.push(other.clone()),
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &harness.output().shapes {
+        flatten(&clipped.shape, &mut out);
+    }
+    out
+}
+
+#[test]
+fn the_spinner_of_the_running_stage_turns_once_a_second() {
+    use std::f32::consts::TAU;
+
+    let mut harness = app();
+    let held = Arc::new(AtomicBool::new(true));
+    let _seen = opening_long_doc(&mut harness, &held);
+    harness.state_mut().state.opening.spinner_turns = true;
+
+    harness.step();
+
+    // The spinner is a third of a ring of radius 6.5 in 12 steps, over the stage's ring; it
+    // starts at the angle of the clock's fraction of a second.
+    let shapes = painted(&harness);
+    let arc = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Path(path) if path.points.len() == 13 => Some(path.points.clone()),
+            _ => None,
+        })
+        .expect("no spinner arc");
+    let centre = shapes
+        .iter()
+        .find_map(|shape| match shape {
+            egui::Shape::Circle(circle)
+                if (circle.radius - 6.5).abs() < 1e-3
+                    && ((arc[0] - circle.center).length() - 6.5).abs() < 1e-3 =>
+            {
+                Some(circle.center)
+            }
+            _ => None,
+        })
+        .expect("no ring under the arc");
+    let angle = |point: egui::Pos2| (point - centre).angle().rem_euclid(TAU);
+    let time = harness.ctx.input(|input| input.time) as f32;
+    let turned = |from: f32, to: f32| {
+        let d = (to - from).rem_euclid(TAU);
+        d.min(TAU - d)
+    };
+    assert!(
+        turned(angle(arc[0]), (time * TAU).rem_euclid(TAU)) < 1e-3,
+        "the arc starts at {} at {time} s",
+        angle(arc[0])
+    );
+    // Smoke: it spans a third of a turn.
+    assert!(turned(angle(arc[12]), angle(arc[0]) + TAU / 3.0) < 1e-3);
+    held.store(false, Ordering::SeqCst);
+    wait_for_open(&mut harness);
+}

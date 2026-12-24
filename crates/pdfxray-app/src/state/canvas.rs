@@ -282,3 +282,98 @@ impl AppState {
         self.canvas.zoom_mode = ZoomMode::Fit;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    // Zooms on an emulated screen are whole multiples of its unit, exact by design.
+    #![allow(clippy::float_cmp)]
+
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::test_support::install_two_overlapping_pages;
+
+    /// The two-page file open on its second page.
+    fn on_page_two() -> AppState {
+        let mut state = AppState::default();
+        install_two_overlapping_pages(&mut state);
+        state.go_to_page(1);
+        state
+    }
+
+    #[test]
+    fn a_page_past_the_last_is_not_a_page() {
+        let mut state = on_page_two();
+        state.canvas.scroll_to = None;
+
+        state.go_to_page(2);
+        state.next_page();
+
+        assert_eq!(
+            (
+                state.canvas.page,
+                state.canvas.page_field.as_str(),
+                state.canvas.scroll_to
+            ),
+            (1, "2", None)
+        );
+        // Smoke: the page before it is one.
+        state.prev_page();
+        assert_eq!((state.canvas.page, state.canvas.scroll_to), (0, Some(0)));
+    }
+
+    #[test]
+    fn typing_1_goes_to_the_first_page_and_0_is_refused() {
+        let mut state = on_page_two();
+
+        "1".clone_into(&mut state.canvas.page_field);
+        state.commit_page_field();
+        let first = (state.canvas.page, state.canvas.page_field.clone());
+        state.go_to_page(1);
+        "0".clone_into(&mut state.canvas.page_field);
+        state.commit_page_field();
+
+        assert_eq!(first, (0, "1".to_owned()));
+        assert_eq!((state.canvas.page, state.canvas.page_field.as_str()), (1, "2"));
+        // Smoke: the last page by its number.
+        "2".clone_into(&mut state.canvas.page_field);
+        state.commit_page_field();
+        assert_eq!(state.canvas.page, 1);
+    }
+
+    #[test]
+    fn on_an_emulated_screen_zoom_out_takes_the_whole_pixel_step_below() {
+        // One device pixel is half a pixel of this display at 0.5; the zoom is 2× (1.0).
+        let mut state = AppState::default();
+        state.canvas.pixel_unit = Some(0.5);
+        state.canvas.zoom = 1.0;
+
+        state.zoom_out();
+
+        assert_eq!(
+            (state.canvas.zoom, state.canvas.zoom_mode),
+            (0.5, ZoomMode::Manual)
+        );
+        // Smoke: zoom in goes back up a step.
+        state.zoom_in();
+        assert_eq!(state.canvas.zoom, 1.0);
+    }
+
+    #[test]
+    fn a_wheel_zoom_settles_exactly_when_the_settle_time_has_passed() {
+        // A 1.3× wheel zoom at 0 s on a screen whose unit is 1: off the whole-pixel steps.
+        let mut state = AppState::default();
+        state.canvas.pixel_unit = Some(1.0);
+        state.canvas.zoom = 1.0;
+        let anchor = Vec2::new(40.0, 60.0);
+        state.wheel_zoom(1.3, 0.0, anchor);
+
+        let early = state.settle_zoom(ZOOM_SETTLE / 2.0);
+        let settled = state.settle_zoom(ZOOM_SETTLE);
+
+        assert_eq!((early, settled), (None, Some(anchor)));
+        assert_eq!((state.canvas.zoom, state.canvas.zoom_settle), (1.0, None));
+        // Smoke: once settled there is nothing left to settle.
+        assert_eq!(state.settle_zoom(1.0), None);
+    }
+}

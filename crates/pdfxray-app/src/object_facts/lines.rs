@@ -197,6 +197,91 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_nine_tenths_printable_is_text() {
+        // 9 printable bytes of 10 is exactly the threshold: still text.
+        let nine_of_ten = b"BT\nET\nabc\x01";
+        assert_eq!(
+            text_body(nine_of_ten),
+            Some(TextBody {
+                lines: vec!["BT".to_owned(), "ET".to_owned(), "abc\u{1}".to_owned()],
+                total: 3,
+            })
+        );
+        // Smoke: one printable byte fewer is binary.
+        assert_eq!(text_body(b"BT\nET\nab\x01\x02"), None);
+    }
+
+    #[test]
+    fn a_long_text_body_keeps_its_first_two_thousand_lines_and_counts_all() {
+        let text = (0..=MAX_TEXT_LINES)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let body = text_body(text.as_bytes()).unwrap();
+
+        let kept: Vec<String> = (0..MAX_TEXT_LINES).map(|n| n.to_string()).collect();
+        assert_eq!(
+            body,
+            TextBody {
+                lines: kept,
+                total: MAX_TEXT_LINES + 1
+            }
+        );
+        // Smoke: at the limit every line is kept.
+        let at_limit = (0..MAX_TEXT_LINES)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            text_body(at_limit.as_bytes()).unwrap().lines.len(),
+            MAX_TEXT_LINES
+        );
+    }
+
+    #[test]
+    fn a_page_stream_selects_its_own_operators_only() {
+        let form = StreamRef::FormXObject {
+            obj: Some(r(9)),
+            name: "Fm0".to_owned(),
+            parent: Box::new(StreamRef::PageContent { index: 0 }),
+        };
+        let page = StreamRef::PageContent { index: 0 };
+
+        assert_eq!(
+            [
+                OpSource::Contents(0).selects(&page),
+                OpSource::Contents(0).selects(&form),
+                OpSource::Contents(1).selects(&page),
+                OpSource::Form(r(9)).selects(&form),
+                OpSource::Form(r(9)).selects(&page),
+                OpSource::Form(r(8)).selects(&form),
+            ],
+            [true, false, false, true, false, false]
+        );
+    }
+
+    #[test]
+    fn a_text_operator_shows_the_text_its_glyphs_map_to() {
+        // minimal-one-page draws `(Hello pdfxray) Tj` in Helvetica.
+        let doc = crate::test_support::fixture("minimal-one-page");
+        let captured = doc.captured(0).unwrap();
+        let shown: Vec<(String, Option<String>)> = captured
+            .ops
+            .iter()
+            .map(|op| (op.operator.clone(), shown_text(captured, op)))
+            .collect();
+
+        let texts: Vec<&(String, Option<String>)> = shown.iter().filter(|(_, text)| text.is_some()).collect();
+        assert_eq!(texts, [&("Tj".to_owned(), Some("Hello pdfxray".to_owned()))]);
+        // Smoke: the operators around it show nothing.
+        assert!(
+            shown.iter().any(|(op, text)| op == "BT" && text.is_none()),
+            "{shown:?}"
+        );
+    }
+
+    #[test]
     fn only_text_streams_have_a_text_body() {
         let body = text_body(b"BT\n/F1 18 Tf\nET").unwrap();
         assert_eq!(body.lines, ["BT", "/F1 18 Tf", "ET"]);

@@ -220,6 +220,32 @@ mod tests {
     }
 
     #[test]
+    fn a_page_without_height_fits_at_one_hundred_percent() {
+        // A page of no height would fit at any zoom: 100 %, as for one of no width.
+        assert_close(fit_zoom(vec2(100.0, 0.0), vec2(300.0, 300.0)), 1.0);
+        assert_close(fit_zoom(vec2(100.0, -5.0), vec2(300.0, 300.0)), 1.0);
+        // Smoke: a page of some height fits by its tighter axis.
+        assert_close(fit_zoom(vec2(100.0, 50.0), vec2(300.0, 300.0)), 3.0);
+    }
+
+    #[test]
+    fn whole_pixel_steps_reach_a_quarter_and_stop_inside_the_zoom_range() {
+        // 1× at 150 %: the steps are 1.5, 3, 4.5, 6, 7.5, then 9, past the 800 % limit.
+        let unit = 1.5;
+
+        // A quarter is four device pixels a display pixel, not two.
+        assert_close(snap_to_pixels(unit / 4.0, unit), unit / 4.0);
+        // Far past the range, the largest step inside it, not the limit itself.
+        assert_close(snap_to_pixels(100.0, unit), 7.5);
+        // A step exactly at the smallest zoom is inside the range.
+        assert_close(snap_to_pixels(MIN_ZOOM, MIN_ZOOM), MIN_ZOOM);
+        // A fit that is exactly a step takes that step, not the one below.
+        assert_close(fit_to_pixels(2.0 * unit, unit), 2.0 * unit);
+        // Smoke: a fit just under a step takes the one below.
+        assert_close(fit_to_pixels(2.0 * unit - 0.01, unit), unit);
+    }
+
+    #[test]
     fn on_an_emulated_screen_the_zoom_moves_in_whole_pixels() {
         // 96 DPI at 100 % on a display of one pixel a point: 1× is 133 %.
         let unit = 96.0 / 72.0;

@@ -124,3 +124,28 @@ fn the_shortcut_tooltip_shows_the_name_and_a_keycap_after_it() {
         "{key:?} {name:?}"
     );
 }
+
+#[test]
+fn a_keycap_is_not_text_to_select() {
+    let mut harness = builder(vec2(200.0, 60.0)).build_ui(|ui| {
+        on_surface(ui, |ui| {
+            ui.horizontal(|ui| {
+                Keycap::new("X").show(ui);
+                ui.add(egui::Label::new("Name").selectable(true));
+            });
+        });
+    });
+    harness.run();
+    // The cursor while the pointer rests on the node `name`.
+    let cursor_on = |harness: &mut Harness<'_>, name: &str| {
+        let at = harness.get_by_role_and_label(Role::Label, name).rect().center();
+        harness.hover_at(at);
+        harness.run();
+        harness.output().platform_output.cursor_icon
+    };
+
+    // Resting on the key keeps the arrow.
+    assert_eq!(cursor_on(&mut harness, "X"), egui::CursorIcon::Default);
+    // Smoke: on text that can be selected, the cursor is the text cursor.
+    assert_eq!(cursor_on(&mut harness, "Name"), egui::CursorIcon::Text);
+}

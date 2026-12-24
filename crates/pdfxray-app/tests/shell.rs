@@ -978,3 +978,170 @@ fn the_status_bar_keeps_the_cursor_file_info_display_units_and_problems_and_noth
             .any(|t| t.starts_with("opened in") || t.starts_with("veraPDF"))
     );
 }
+
+/// The status bar's diagnostics button: its name is its text, `N diagnostics`.
+fn diagnostics_button(harness: &Harness<'_>) -> String {
+    texts_in(harness, Region::Chrome, Role::Button)
+        .into_iter()
+        .find(|name| name.ends_with(" diagnostics"))
+        .expect("the diagnostics button")
+}
+
+#[test]
+fn diagnostics_from_the_rail_or_the_status_bar_leave_an_encrypted_file_s_explainer() {
+    let mut harness = app();
+    open_fixture(&mut harness, "encrypted-stub");
+    assert!(harness.state().state.explainer);
+
+    the(&harness, Region::Rail, Role::Button, "Diagnostics").click();
+    harness.run();
+    let from_rail = (harness.state().state.explainer, harness.state().state.drawer.tab);
+
+    open_fixture(&mut harness, "encrypted-stub");
+    assert!(harness.state().state.explainer);
+    let button = diagnostics_button(&harness);
+    the(&harness, Region::Chrome, Role::Button, &button).click();
+    harness.run();
+    let from_status_bar = (harness.state().state.explainer, harness.state().state.drawer.tab);
+
+    assert_eq!(
+        [from_rail, from_status_bar],
+        [(false, DrawerTab::Diagnostics), (false, DrawerTab::Diagnostics)]
+    );
+    // Smoke: the drawer is open on its diagnostics.
+    assert!(harness.state().state.drawer.open);
+}
+
+#[test]
+fn the_chrome_s_buttons_are_enabled() {
+    let mut harness = app();
+    open_fixture(&mut harness, "incremental-update");
+    click_title_chip(&harness);
+    harness.run();
+    let chip = title_chip(&harness);
+    let diagnostics = diagnostics_button(&harness);
+
+    let disabled: Vec<bool> = [chip.as_str(), "file info", diagnostics.as_str()]
+        .into_iter()
+        .map(|name| {
+            the(&harness, Region::Chrome, Role::Button, name)
+                .accesskit_node()
+                .is_disabled()
+        })
+        .chain(["rev 2", "rev 1"].into_iter().map(|name| {
+            harness
+                .get_by_role_and_label(Role::Button, name)
+                .accesskit_node()
+                .is_disabled()
+        }))
+        .collect();
+
+    assert_eq!(disabled, [false; 5]);
+    // Smoke: the newest revision is the one shown.
+    assert!(is_selected(&harness.get_by_role_and_label(Role::Button, "rev 2")));
+}
+
+#[test]
+fn a_revision_that_writes_one_object_says_object_in_the_singular() {
+    use pdfxray_fixtures::{PdfVersion, PdfWriter, Trailer};
+    // Revision 1 writes four objects, revision 2 rewrites the page alone.
+    let mut w = PdfWriter::new(PdfVersion::V1_7);
+    w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    w.object(
+        2,
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>",
+    );
+    w.object(3, "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>");
+    w.stream(4, "", b"0 0 10 10 re f");
+    w.finish_table(&Trailer::new(1)).unwrap();
+    w.object(3, "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Rotate 90 >>");
+    w.finish_table(&Trailer::new(1)).unwrap();
+    let dir = std::env::temp_dir().join(format!("pdfxray-one-object-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("one-object.pdf");
+    std::fs::write(&path, w.into_output().unwrap().bytes).unwrap();
+    let mut harness = app();
+    common::open_path(&mut harness, path);
+
+    click_title_chip(&harness);
+    harness.run();
+
+    let counts: Vec<String> = common::all_label_texts(&harness)
+        .into_iter()
+        .filter(|label| label.starts_with("xref table @ "))
+        .filter_map(|label| label.split(" · ").nth(1).map(str::to_owned))
+        .collect();
+    assert_eq!(counts, ["1 object", "4 objects"]);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_long_status_message_is_cut_before_the_right_hand_items() {
+    use pdfxray_app::shell::display::DISPLAY_LABEL;
+    // The display item's target reaches 6 pt past its text; items are 18 pt apart.
+    const HIT_PAD: f32 = 6.0;
+    const GAP: f32 = 18.0;
+    let mut harness = app();
+    open_fixture(&mut harness, "minimal-one-page");
+    harness.state_mut().state.status = "a long status message ".repeat(40);
+    harness.run();
+
+    let message = nodes_in(&harness, Region::Chrome, Role::Label)
+        .into_iter()
+        .find(|node| node.value().is_some_and(|v| v.starts_with("a long status")))
+        .expect("the status message")
+        .rect();
+    let display = the(&harness, Region::Chrome, Role::Button, DISPLAY_LABEL).rect();
+
+    assert!(
+        message.max.x <= display.min.x + HIT_PAD - GAP + 0.01,
+        "{message:?} vs {display:?}"
+    );
+    // Smoke: cut, it still reaches close to that limit.
+    assert!(
+        message.max.x > display.min.x + HIT_PAD - GAP - 20.0,
+        "{message:?} vs {display:?}"
+    );
+}
+
+#[test]
+fn a_long_revision_detail_is_cut_8_pt_before_the_row_s_right_edge() {
+    use pdfxray_fixtures::{PdfVersion, PdfWriter, Trailer};
+    // Ten thousand objects, ten megabytes of data and a high xref stream number make the
+    // detail `xref stream 999999 0 R @ 10…… · 10005 objects` longer than the popover is wide.
+    let mut w = PdfWriter::new(PdfVersion::V1_7);
+    w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    w.object(
+        2,
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>",
+    );
+    w.object(3, "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>");
+    w.stream(4, "", &vec![b' '; 10_000_000]);
+    for n in 5..10_005 {
+        w.object(n, "<< >>");
+    }
+    w.finish_xref_stream(999_999, &Trailer::new(1)).unwrap();
+    let dir = std::env::temp_dir().join(format!("pdfxray-long-detail-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("long-detail.pdf");
+    std::fs::write(&path, w.into_output().unwrap().bytes).unwrap();
+    let mut harness = app();
+    common::open_path(&mut harness, path);
+
+    click_title_chip(&harness);
+    harness.run();
+
+    let row = harness.get_by_role_and_label(Role::Button, "rev 1").rect();
+    let detail = harness
+        .query_all_by_role(Role::Label)
+        .find(|node| {
+            node.value()
+                .is_some_and(|v| v.starts_with("xref stream 999999 0 R"))
+        })
+        .expect("the revision's detail")
+        .rect();
+    assert!(detail.max.x <= row.max.x - 8.0 + 0.01, "{detail:?} in {row:?}");
+    // Smoke: it is cut, so it reaches close to that edge.
+    assert!(detail.max.x > row.max.x - 8.0 - 20.0, "{detail:?} in {row:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}

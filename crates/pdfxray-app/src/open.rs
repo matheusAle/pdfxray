@@ -525,6 +525,145 @@ mod tests {
         dir
     }
 
+    /// What the card says of every stage: its state and the figure at the right of its row.
+    fn rows(progress: &OpenProgress) -> Vec<(StageState, Option<String>)> {
+        STAGES
+            .iter()
+            .map(|stage| (progress.state(*stage), progress.detail(*stage)))
+            .collect()
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp)] // shares of whole stages, exact in f32
+    fn a_stage_runs_until_its_work_is_done_or_the_next_one_begins() {
+        let mut progress = OpenProgress::default();
+        // Structure read, objects counted, page tree read up to the second of three pages,
+        // nothing else yet.
+        progress.report(OpenStage::ReadStructure, 1, 1);
+        progress.report(OpenStage::IndexObjects, 0, 0);
+        progress.report(OpenStage::ReadPageTree, 1, 3);
+        let reading = rows(&progress);
+        progress.report(OpenStage::CaptureContent, 1, 3);
+        let capturing = rows(&progress);
+
+        assert_eq!(
+            reading,
+            [
+                (StageState::Done, Some("xref + 1 revision".to_owned())),
+                // Its count is 0 but a later stage began: done, with no objects.
+                (StageState::Done, Some("0 objects".to_owned())),
+                (StageState::Running, Some("3 pages".to_owned())),
+                (StageState::Pending, None),
+                (StageState::Pending, None),
+            ]
+        );
+        assert_eq!(
+            capturing[2..4],
+            [
+                (StageState::Done, Some("3 pages".to_owned())),
+                (StageState::Running, Some("1 / 3 pages".to_owned())),
+            ]
+        );
+        // Smoke: two stages done, a third and a third of the fourth, out of five.
+        assert_eq!(progress.fraction(), (3.0 + 1.0 / 3.0) / 5.0);
+        // The last stage is done when all of its work is, even a single element.
+        progress.report(OpenStage::CaptureContent, 3, 3);
+        progress.report(OpenStage::BuildStructureTree, 1, 1);
+        assert_eq!(
+            rows(&progress)[3..],
+            [
+                (StageState::Done, Some("3 pages".to_owned())),
+                (StageState::Done, Some("1 element".to_owned())),
+            ]
+        );
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp)] // shares of whole stages, exact in f32
+    fn a_stage_that_does_not_know_its_total_yet_runs_without_a_figure() {
+        let mut progress = OpenProgress::default();
+        progress.report(OpenStage::ReadStructure, 0, 0);
+
+        assert_eq!(
+            rows(&progress)[0],
+            (StageState::Running, None),
+            "0 of 0 is not all of it"
+        );
+        assert_eq!(progress.fraction(), 0.0);
+        // Smoke: once it knows, the figure shows.
+        progress.report(OpenStage::ReadStructure, 2, 2);
+        assert_eq!(
+            rows(&progress)[0],
+            (StageState::Done, Some("xref + 2 revisions".to_owned()))
+        );
+    }
+
+    #[test]
+    fn the_facts_line_counts_one_object_and_one_page_in_the_singular() {
+        let mut progress = OpenProgress {
+            bytes: Some(2048),
+            ..OpenProgress::default()
+        };
+        progress.report(OpenStage::IndexObjects, 1, 1);
+        progress.report(OpenStage::ReadPageTree, 1, 1);
+        let one = progress.facts();
+        progress.report(OpenStage::IndexObjects, 2, 2);
+        progress.report(OpenStage::ReadPageTree, 0, 0);
+        let other = progress.facts();
+
+        assert_eq!(one, format!("{} · 1 object · 1 page", human_bytes(2048)));
+        // Smoke: other counts are plural, and a page tree still at 0 of 0 is not counted yet.
+        assert_eq!(other, format!("{} · 2 objects", human_bytes(2048)));
+    }
+
+    #[test]
+    fn a_cancelled_job_ends_as_failed_instead_of_opening() {
+        // The thread waits at its first report until the test has cancelled the job.
+        let (reported, wait_report) = channel::<()>();
+        let (resume, wait_resume) = channel::<()>();
+        let wait_resume = std::sync::Mutex::new(wait_resume);
+        let first = AtomicBool::new(true);
+        let observer: Observer = Arc::new(move |_, _, _| {
+            if first.swap(false, Ordering::SeqCst) {
+                let _ = reported.send(());
+                let _ = wait_resume.lock().unwrap().recv();
+            }
+        });
+        let mut job = OpenJob::start(
+            Source::Path(pdfxray_fixtures::pdf_path("long-doc")),
+            Some(observer),
+        );
+
+        wait_report.recv().unwrap();
+        job.cancel();
+        // Every later report passes straight through.
+        drop(resume);
+        let outcome = crate::test_support::wait_until(|| job.poll());
+
+        assert!(
+            matches!(outcome, Outcome::Failed(CoreError::Cancelled)),
+            "{}",
+            match outcome {
+                Outcome::Opened(_) => "opened".to_owned(),
+                Outcome::Failed(e) => e.to_string(),
+                Outcome::Lost => "lost".to_owned(),
+            }
+        );
+        // Smoke: a job left alone opens the file.
+        let mut job = OpenJob::start(Source::Path(pdfxray_fixtures::pdf_path("long-doc")), None);
+        let outcome = crate::test_support::wait_until(|| job.poll());
+        assert!(matches!(outcome, Outcome::Opened(_)));
+    }
+
+    #[test]
+    fn a_new_opener_turns_its_spinner() {
+        let opener = Opener::default();
+
+        assert!(opener.spinner_turns, "only snapshots and less motion stop it");
+        // Smoke: and has no job, so no card.
+        assert!(opener.job().is_none() && !opener.card_visible());
+    }
+
     #[test]
     fn the_sample_is_written_where_validation_reads_it() {
         let temp = scratch("sample-ok");

@@ -216,4 +216,96 @@ mod tests {
         assert_eq!(widths.len(), 1);
         assert!(widths[0] < 40.0, "{widths:?}");
     }
+
+    /// What `draw` paints into a frame `width` wide at the origin: each text with whether it was
+    /// cut, and where it starts and ends.
+    fn texts_drawn(width: f32, mut draw: impl FnMut(&mut Ui)) -> Vec<(String, bool, f32, f32)> {
+        let mut state = crate::state::AppState::default();
+        let (shapes, _) = crate::drawer::tests::drawn(&mut state, width, None, |ui, _| draw(ui));
+        crate::drawer::tests::texts(&shapes)
+    }
+
+    /// The last text of `texts`, cut, ends within one glyph of `edge` and not past it.
+    fn assert_cut_at(texts: &[(String, bool, f32, f32)], edge: f32) {
+        let (text, cut, _, right) = texts.last().unwrap();
+        assert!(*cut, "{text:?} is cut");
+        assert!(
+            *right <= edge + 0.01 && *right > edge - 9.0,
+            "{text:?} ends at {right}, its column at {edge}"
+        );
+    }
+
+    #[test]
+    fn the_last_column_of_a_row_and_of_the_header_ends_a_pad_short_of_the_edge() {
+        // A row 300 wide with one column of 40: the second, long text takes the rest, which
+        // ends PAD inside the row's right edge.
+        let long = "op #214 · stream 23 0 R · bytes 4410..4422 and a good deal more";
+        let cells = [Cell::mono("Do", tokens::TEXT), Cell::small(long, tokens::TEXT_3)];
+
+        let row_texts = texts_drawn(300.0, |ui| {
+            let _ = row(ui, Id::unique("row"), "Do", false, &[40.0], &cells, None);
+        });
+        let header_texts = texts_drawn(300.0, |ui| header(ui, &[40.0], &["#", long]));
+
+        assert_eq!(
+            row_texts.iter().map(|t| (t.0.as_str(), t.2)).collect::<Vec<_>>(),
+            [("Do", PAD), (long, PAD + 40.0 + PAD)]
+        );
+        assert_cut_at(&row_texts, 300.0 - PAD);
+        assert_eq!(
+            header_texts
+                .iter()
+                .map(|t| (t.0.as_str(), t.2))
+                .collect::<Vec<_>>(),
+            [("#", PAD), (long, PAD + 40.0 + PAD)]
+        );
+        assert_cut_at(&header_texts, 300.0 - PAD);
+        // Smoke: a short last text is whole.
+        let short = texts_drawn(300.0, |ui| header(ui, &[40.0], &["#", "op"]));
+        assert!(!short[1].1, "{short:?}");
+    }
+
+    #[test]
+    fn a_long_word_is_cut_inside_it_not_before_it() {
+        // A short word, then one too long for the 120 wide column: the cut falls inside the long
+        // word, so the text fills the column up to a glyph.
+        let text = "Tlm [1.000000000000000000000000000000000]";
+
+        let drawn = texts_drawn(400.0, |ui| {
+            let column = Rect::from_min_size(pos2(10.0, 0.0), vec2(120.0, tokens::ROW_H));
+            let _ = paint(ui, column, &Cell::mono(text, tokens::TEXT));
+        });
+
+        assert_cut_at(&drawn, 130.0);
+        // Smoke: the text starts at the column's left edge.
+        assert!((drawn[0].2 - 10.0).abs() < 0.01, "{drawn:?}");
+    }
+
+    #[test]
+    fn a_row_is_an_enabled_button_selected_when_asked() {
+        let cells = [
+            Cell::mono("Do", tokens::TEXT),
+            Cell::small("op #3", tokens::TEXT_3),
+        ];
+        let states = |selected: bool| {
+            let mut state = crate::state::AppState::default();
+            let (_, nodes) = crate::drawer::tests::drawn(&mut state, 300.0, None, |ui, _| {
+                let _ = row(ui, Id::unique("row"), "Do", selected, &[40.0], &cells, None);
+            });
+            crate::drawer::tests::named(&nodes, egui::accesskit::Role::Button)
+                .into_iter()
+                .map(|(name, node)| (name, node.is_disabled(), node.toggled()))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            states(true),
+            [("Do".to_owned(), false, Some(egui::accesskit::Toggled::True))]
+        );
+        // Smoke: not the selection, it is not selected and still enabled.
+        assert_eq!(
+            states(false),
+            [("Do".to_owned(), false, Some(egui::accesskit::Toggled::False))]
+        );
+    }
 }

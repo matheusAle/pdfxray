@@ -137,3 +137,42 @@ fn visuals() -> Visuals {
     w.open.corner_radius = corner;
     v
 }
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn tooltips_wait_for_a_still_pointer_and_no_text_is_selected_across_widgets() {
+        let mut style = Style::default();
+
+        apply(&mut style);
+
+        let interaction = &style.interaction;
+        assert_eq!(
+            (
+                interaction.tooltip_delay,
+                interaction.show_tooltips_only_when_still,
+                interaction.selectable_labels,
+                interaction.multi_widget_text_select,
+            ),
+            (TOOLTIP_DELAY, true, false, false)
+        );
+        // Smoke: the visuals are the dark ones of the design.
+        assert_eq!((style.visuals.dark_mode, style.visuals.panel_fill), (true, PANEL));
+    }
+
+    #[test]
+    fn a_slider_fills_the_rail_behind_its_handle() {
+        let visuals = visuals();
+
+        assert_eq!(
+            (visuals.slider_trailing_fill, visuals.selection.bg_fill),
+            (true, ACCENT_DIM)
+        );
+        // Smoke: egui's own dark visuals leave the rail empty.
+        assert!(!Visuals::dark().slider_trailing_fill);
+    }
+}

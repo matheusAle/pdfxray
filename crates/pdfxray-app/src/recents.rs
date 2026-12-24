@@ -291,6 +291,51 @@ mod tests {
     }
 
     #[test]
+    fn a_full_minute_and_a_full_hour_read_as_the_next_unit() {
+        let ago = |seconds: u64| relative_time(NOW, NOW - seconds);
+
+        assert_eq!(ago(59), "just now");
+        assert_eq!(ago(60), "1 min ago");
+        assert_eq!(ago(3599), "59 min ago");
+        assert_eq!(ago(3600), "1 h ago");
+        // Smoke: the moment itself is just now.
+        assert_eq!(ago(0), "just now");
+    }
+
+    #[test]
+    fn dates_around_leap_days_and_century_years_are_the_calendars() {
+        // Days since 1970-01-01, around the ends of the year in March-based eras: the day before
+        // and after 1 March of a leap year, of a century year that is not one, and of the last
+        // year of a 400-year era.
+        let dates: Vec<(i64, usize, u32)> = [
+            0, 789, 790, 11_016, 11_017, 19_782, 47_539, 47_540, 47_541, 157_112, 157_113, 157_114,
+        ]
+        .into_iter()
+        .map(civil_date)
+        .collect();
+
+        assert_eq!(
+            dates,
+            [
+                (1970, 1, 1),
+                (1972, 2, 29),
+                (1972, 3, 1),
+                (2000, 2, 29),
+                (2000, 3, 1),
+                (2024, 2, 29),
+                (2100, 2, 27),
+                (2100, 2, 28),
+                (2100, 3, 1),
+                (2400, 2, 28),
+                (2400, 2, 29),
+                (2400, 3, 1),
+            ]
+        );
+        // Smoke: the day the list's own clock is on.
+        assert_eq!(civil_date(NOW / 86_400), (2026, 10, 29));
+    }
+
+    #[test]
     fn the_folder_is_shortened_to_the_home_directory() {
         let home = Path::new("/Users/me");
 

@@ -317,6 +317,34 @@ mod tests {
         assert_eq!(short_name("Separation"), "Separation");
     }
 
+    /// The facts of operator `ix` of a page that shows one glyph, `A`: ops 0–4 are
+    /// `BT`, `Tf`, `Td`, `Tj` and `ET`.
+    fn facts_of_op(ix: u32) -> Vec<Fact> {
+        let id = NodeId::Op { page: 0, ix };
+        let state = super::super::tests::state_with(
+            super::super::tests::one_page("BT /F1 12 Tf 10 10 Td (A) Tj ET"),
+            crate::state::RailItem::Content,
+            id.clone(),
+        );
+        let props = state.document.as_ref().unwrap().doc.node(&id);
+        of(&state, &id, props.as_ref())
+    }
+
+    #[test]
+    fn a_text_operator_that_shows_one_glyph_counts_it_in_the_singular() {
+        assert_eq!(
+            facts_of_op(3),
+            [
+                Fact::plain("1 glyph"),
+                Fact::plain("/F1 · 12 pt"),
+                Fact::plain("100% visible"),
+            ]
+        );
+        // Smoke: an operator that paints nothing is named with its page, and no share of it is
+        // visible.
+        assert_eq!(facts_of_op(0), [Fact::plain("BT"), Fact::plain("page 1")]);
+    }
+
     #[test]
     fn visibility_is_a_whole_percent() {
         assert_eq!(visible_text(0.82), "82% visible");

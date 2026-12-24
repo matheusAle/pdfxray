@@ -99,9 +99,28 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use pdfxray_core::{LayerMode, ObjRef};
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::test_support::install_fixture;
+
+    fn elem(n: u32) -> NodeId {
+        NodeId::StructElem(ObjRef::new(n, 0))
+    }
+
+    /// `struct-rich` open, a marquee picking structure elements. The first glyph of page 1,
+    /// at (25, 366), belongs to element 12; the corner at (390, 10) is empty.
+    fn struct_rich() -> AppState {
+        let mut state = AppState::default();
+        install_fixture(&mut state, "struct-rich");
+        state.canvas.layer_mode = LayerMode::Tags;
+        state
+    }
+
+    fn catch(state: &AppState) -> Vec<NodeId> {
+        state.canvas.marquee.as_ref().unwrap().catch.clone()
+    }
 
     #[test]
     fn shift_adds_alt_subtracts_and_anything_else_replaces() {
@@ -122,5 +141,38 @@ mod tests {
             catch: Vec::new(),
         };
         assert_eq!(marquee.rect(), Rect::new(20.0, 10.0, 50.0, 40.0));
+    }
+
+    #[test]
+    fn a_marquee_catches_what_it_touches_from_its_first_point_and_after_every_move() {
+        let mut state = struct_rich();
+
+        state.start_marquee(0, Point::new(25.0, 366.0), Modifiers::NONE);
+        let at_start = catch(&state);
+        state.drag_marquee(Point::new(395.0, 5.0));
+        let whole_page = catch(&state);
+        state.drag_marquee(Point::new(26.0, 367.0));
+
+        assert_eq!(at_start, [elem(12)]);
+        assert_eq!(whole_page, [12, 13, 14, 17, 18, 21, 22].map(elem));
+        assert_eq!(catch(&state), [elem(12)]);
+        // Smoke: from the empty corner it catches nothing.
+        state.start_marquee(0, Point::new(390.0, 10.0), Modifiers::NONE);
+        assert_eq!(catch(&state), []);
+    }
+
+    #[test]
+    fn a_shift_marquee_over_nothing_keeps_the_selection() {
+        let mut state = struct_rich();
+        state.select(elem(12));
+
+        state.start_marquee(0, Point::new(390.0, 10.0), Modifiers::SHIFT);
+        state.finish_marquee();
+
+        assert_eq!(state.selection.nodes(), [elem(12)]);
+        // Smoke: a plain marquee over nothing clears it.
+        state.start_marquee(0, Point::new(390.0, 10.0), Modifiers::NONE);
+        state.finish_marquee();
+        assert_eq!(state.selection.nodes(), []);
     }
 }

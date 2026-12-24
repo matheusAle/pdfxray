@@ -13,7 +13,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use pdfxray_app::shortcuts;
 use pdfxray_app::theme::tokens;
-use pdfxray_app::{OrderSource, PdfxrayApp, ViewTool};
+use pdfxray_app::{DrawerTab, OrderSource, PdfxrayApp, ViewTool};
 use pdfxray_core::NodeId;
 use pdfxray_render::ColorBy;
 use pretty_assertions::assert_eq;
@@ -441,4 +441,112 @@ fn the_trigger_of_an_open_menu_shows_no_tooltip_over_the_menu() {
     let row = the(&harness, Region::Center, Role::MenuItem, "Clip").rect();
     rest_on(&mut harness, row.center());
     assert!(harness.query_by_label(ViewTool::Clip.hint()).is_some());
+}
+
+#[test]
+fn reading_the_order_as_speech_opens_the_speech_tab_and_another_source_leaves_the_drawer_alone() {
+    let mut harness = opened();
+    let before = harness.state().state.drawer.tab;
+    assert_ne!(before, DrawerTab::Speech);
+
+    view_tools::pick(&mut harness, OrderSource::Paint.title());
+
+    // Paint order: the drawer keeps its tab.
+    assert_eq!(
+        (
+            harness.state().state.canvas.view.order_from,
+            harness.state().state.drawer.tab
+        ),
+        (OrderSource::Paint, before)
+    );
+    view_tools::pick(&mut harness, OrderSource::Speech.title());
+    assert_eq!(
+        (
+            harness.state().state.canvas.view.order_from,
+            harness.state().state.drawer.tab
+        ),
+        (OrderSource::Speech, DrawerTab::Speech)
+    );
+    // Smoke: back on another tab with the menu open again, Speech still chosen, the tab stays.
+    harness.state_mut().state.drawer.show_tab(before);
+    view_tools::open(&mut harness);
+    settle(&mut harness);
+    assert_eq!(harness.state().state.drawer.tab, before);
+}
+
+/// The shapes painted last frame, flattened, in paint order.
+fn painted(harness: &Harness<'_, PdfxrayApp>) -> Vec<egui::Shape> {
+    fn flatten(shape: &egui::Shape, out: &mut Vec<egui::Shape>) {
+        if let egui::Shape::Vec(shapes) = shape {
+            for shape in shapes {
+                flatten(shape, out);
+            }
+        } else {
+            out.push(shape.clone());
+        }
+    }
+    let mut out = Vec::new();
+    for clipped in &harness.output().shapes {
+        flatten(&clipped.shape, &mut out);
+    }
+    out
+}
+
+#[test]
+// Positions on a row are its edge plus whole points: exact by design.
+#[allow(clippy::float_cmp)]
+fn a_mode_row_has_its_icon_14_in_its_name_at_30_and_its_key_8_after_the_name() {
+    let mut harness = opened();
+    view_tools::open(&mut harness);
+    let shapes = painted(&harness);
+
+    for tool in ViewTool::PAGE {
+        let row = the(&harness, Region::Center, Role::MenuItem, tool.label()).rect();
+        let on_row = |rect: egui::Rect| row.contains(rect.center());
+        // The icon: a 14-point mark centred 14 in from the row's left edge.
+        let icons: Vec<egui::Pos2> = shapes
+            .iter()
+            .map(egui::Shape::visual_bounding_rect)
+            .filter(|rect| on_row(*rect) && rect.size() == egui::vec2(14.0, 14.0))
+            .map(|rect| rect.center())
+            .collect();
+        assert_eq!(icons, [egui::pos2(row.min.x + 14.0, row.center().y)], "{tool:?}");
+        // The name starts 30 in.
+        let name = shapes
+            .iter()
+            .find_map(|shape| match shape {
+                egui::Shape::Text(text)
+                    if text.galley.text() == tool.label() && on_row(text.visual_bounding_rect()) =>
+                {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("the name of {tool:?}"));
+        assert_eq!(name.pos.x, row.min.x + 30.0, "{tool:?}");
+        // The key's cap starts 8 after the name.
+        let caps: Vec<f32> = shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                egui::Shape::Rect(cap)
+                    if cap.stroke.color == tokens::HAIRLINE
+                        && cap.stroke.width == 1.0
+                        && on_row(cap.rect) =>
+                {
+                    Some(cap.rect.min.x)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(caps, [name.pos.x + name.galley.size().x + 8.0], "{tool:?}");
+    }
+    // Smoke: the rows are as wide as each other, one under the other.
+    let rows: Vec<egui::Rect> = ViewTool::PAGE
+        .iter()
+        .map(|tool| the(&harness, Region::Center, Role::MenuItem, tool.label()).rect())
+        .collect();
+    assert!(
+        rows.windows(2)
+            .all(|pair| pair[0].min.x == pair[1].min.x && pair[0].max.y <= pair[1].min.y)
+    );
 }

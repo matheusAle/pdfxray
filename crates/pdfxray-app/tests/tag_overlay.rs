@@ -27,10 +27,12 @@ use egui::{Key, Modifiers, Role, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use pdfxray_app::center::canvas::role_legend;
+use pdfxray_app::components::focus;
 use pdfxray_app::roles::TagRole;
 use pdfxray_app::theme::tokens;
 use pdfxray_app::{NavTree, OrderSource, PdfxrayApp, role_color};
 use pdfxray_core::{Document, NodeId, Point, ReadingOrderSource, RoleClass, TreeKind, TreeNode};
+use pdfxray_render::annotate::BADGE_RADIUS;
 use pretty_assertions::assert_eq;
 
 type App = Harness<'static, PdfxrayApp>;
@@ -440,6 +442,69 @@ fn a_badge_sits_just_outside_the_right_edge_of_its_box_and_is_a_comfortable_targ
     }
     // Smoke: every step has its badge.
     assert_eq!(badges(&harness).len(), core.steps.len());
+}
+
+#[test]
+fn chips_and_badges_are_live_buttons_and_a_badge_rings_its_disc_under_the_keyboard() {
+    let mut harness = opened("reading-order");
+    tags_on(&mut harness);
+    order_on(&mut harness);
+    // Every chip and badge of the page, and whether assistive tech is told it is disabled.
+    let overlay: Vec<(String, bool)> = nodes_in(&harness, Region::Center, Role::Button)
+        .into_iter()
+        .filter_map(|node| {
+            let name = node.accesskit_node().label()?;
+            (name.starts_with("Reading order step") || chips(&harness).contains(&name))
+                .then(|| (name, node.accesskit_node().is_disabled()))
+        })
+        .collect();
+    let mut names: Vec<&str> = overlay.iter().map(|(name, _)| name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "Caption",
+            "Document",
+            "Figure",
+            "H1",
+            "P",
+            "P",
+            "Reading order step 1",
+            "Reading order step 2",
+            "Reading order step 3",
+            "Reading order step 4, goes back up",
+            "Reading order step 5",
+        ]
+    );
+    let disabled: Vec<bool> = overlay.iter().map(|(_, disabled)| *disabled).collect();
+    assert_eq!(disabled, [false; 11], "{overlay:?}");
+
+    // The keyboard on badge 2: the ring stands two points off its painted disc, not its target.
+    let rings = |harness: &App| -> Vec<(egui::Rect, f32)> {
+        let mut shapes = Vec::new();
+        for ClippedShape { shape, .. } in &harness.output().shapes {
+            flatten(shape, &mut shapes);
+        }
+        shapes
+            .into_iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(r) if r.stroke.color == tokens::ACCENT && r.stroke.width == focus::RING_WIDTH => {
+                    Some((r.rect, f32::from(r.corner_radius.nw)))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(rings(&harness), []);
+    let badge = the(&harness, Region::Center, Role::Button, "Reading order step 2");
+    let target = badge.rect();
+    badge.focus();
+    settle(&mut harness);
+    let disc = egui::Rect::from_center_size(target.center(), egui::Vec2::splat(BADGE_RADIUS * 2.0));
+    let (at, radius) = focus::ring_rect(disc, BADGE_RADIUS);
+    assert_eq!(rings(&harness), [(at, radius)]);
+    // Smoke: the target is wider than the disc, so the ring is not around the target.
+    assert!(target.width() > disc.width(), "{target:?} vs {disc:?}");
 }
 
 /// `shape` and what it holds, flattened, in paint order.
@@ -1215,4 +1280,132 @@ fn a_tall_legend_card_stays_inside_the_canvas_and_does_not_cover_the_drawer() {
         order_at(&harness, pos2(x, drawer_top + 120.0)),
         Some(egui::Order::Background)
     );
+}
+
+#[test]
+fn up_from_the_second_row_reaches_the_first() {
+    let mut harness = opened("reading-order");
+    tags_on(&mut harness);
+    card_open(&mut harness);
+    role_row(&harness, "P").focus();
+    settle(&mut harness);
+
+    press(&mut harness, Key::ArrowUp, Modifiers::NONE);
+
+    assert!(role_row(&harness, "H1–H6").is_focused());
+    // Smoke: up from the first row stays there.
+    press(&mut harness, Key::ArrowUp, Modifiers::NONE);
+    assert!(role_row(&harness, "H1–H6").is_focused());
+}
+
+#[test]
+fn as_a_plain_legend_the_rows_of_unused_roles_read_as_disabled() {
+    let mut harness = opened("reading-order");
+    view_tools::pick(&mut harness, "Tag role");
+    settle(&mut harness);
+    let chip = harness.get_by_label(role_legend::TITLE).rect();
+    harness.hover_at(pos2(chip.max.x - 4.0, chip.center().y));
+    harness.run_steps(4);
+
+    let rows: Vec<(String, bool)> = nodes_in(&harness, Region::Center, Role::Label)
+        .into_iter()
+        .filter_map(|node| {
+            let name = node.accesskit_node().label().or_else(|| node.value())?;
+            name.contains(" element")
+                .then(|| (name, !node.accesskit_node().is_disabled()))
+        })
+        .collect();
+
+    let named: Vec<(&str, bool)> = rows.iter().map(|(name, on)| (name.as_str(), *on)).collect();
+    assert_eq!(
+        named,
+        [
+            ("H1–H6, 1 element", true),
+            ("P, 2 elements", true),
+            ("Figure, 1 element", true),
+            ("Caption, 1 element", true),
+            ("Table, 0 elements", false),
+            ("L / LI, 0 elements", false),
+            ("Link, 0 elements", false),
+            ("Span, 0 elements", false),
+            ("Sect / Div, 1 element", true),
+            ("Artifact, 0 elements", false),
+        ]
+    );
+}
+
+/// The footnote connector labels on the canvas: their names, and whether they can be pressed.
+fn footnote_labels(harness: &App) -> Vec<(String, bool)> {
+    nodes_in(harness, Region::Center, Role::Button)
+        .into_iter()
+        .filter_map(|node| {
+            let name = node.accesskit_node().label()?;
+            name.starts_with("Footnote link: ")
+                .then(|| (name, !node.accesskit_node().is_disabled()))
+        })
+        .collect()
+}
+
+#[test]
+fn a_footnote_connector_label_is_a_button_that_can_be_pressed() {
+    // speech-footnote: one reference and its note on page 1, one spoken item apart.
+    let mut harness = opened("speech-footnote");
+    order_on(&mut harness);
+    common::wait_until(&mut harness, "the speech of the document", |s| {
+        s.speech_if_read(s.drawer.speech.preset).is_some()
+    });
+    settle(&mut harness);
+
+    assert_eq!(
+        footnote_labels(&harness),
+        [("Footnote link: 1 apart".to_owned(), true)]
+    );
+    // Smoke: with the reading order off, no connector.
+    order_on(&mut harness);
+    assert_eq!(footnote_labels(&harness), Vec::<(String, bool)>::new());
+}
+
+#[test]
+fn a_row_s_swatch_sits_10_points_in_and_a_table_part_s_14_more() {
+    let mut harness = opened("table-simple-pdf17");
+    tags_on(&mut harness);
+    card_open(&mut harness);
+    let mut shapes = Vec::new();
+    for ClippedShape { shape, .. } in &harness.output().shapes {
+        flatten(shape, &mut shapes);
+    }
+    // The 10-point square on the row's middle line.
+    let swatch = |row: egui::Rect| -> Vec<egui::Rect> {
+        shapes
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Rect(r)
+                    if r.rect.size() == vec2(10.0, 10.0) && r.rect.center().y == row.center().y =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let (table, cell) = (
+        role_row(&harness, "Table").rect(),
+        role_row(&harness, "TD").rect(),
+    );
+
+    assert_eq!(
+        [swatch(table), swatch(cell)],
+        [
+            vec![egui::Rect::from_min_size(
+                pos2(table.min.x + 10.0, table.center().y - 5.0),
+                vec2(10.0, 10.0)
+            )],
+            vec![egui::Rect::from_min_size(
+                pos2(cell.min.x + 24.0, cell.center().y - 5.0),
+                vec2(10.0, 10.0)
+            )],
+        ]
+    );
+    // Smoke: the rows themselves line up; only what is in them is indented.
+    assert_eq!(cell.min.x, table.min.x);
 }

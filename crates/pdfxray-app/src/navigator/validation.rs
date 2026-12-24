@@ -500,17 +500,17 @@ fn counters(ui: &mut Ui, run: &ValidationRun) {
     let passed = to_usize(run.checks_passed);
     let tiles = [
         (
-            crate::navigator::thousands(failed),
+            crate::object_facts::thousands(failed),
             tile_caption(failed, "check", "checks", "failed"),
             tokens::ERR,
         ),
         (
-            crate::navigator::thousands(rules),
+            crate::object_facts::thousands(rules),
             tile_caption(rules, "rule", "rules", "failed"),
             tokens::WARN,
         ),
         (
-            crate::navigator::thousands(passed),
+            crate::object_facts::thousands(passed),
             tile_caption(passed, "check", "checks", "passed"),
             tokens::OK,
         ),

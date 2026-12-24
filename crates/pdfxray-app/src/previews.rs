@@ -336,6 +336,40 @@ mod tests {
     }
 
     #[test]
+    fn a_second_preview_keeps_the_first() {
+        let ctx = Context::default();
+        let doc = Arc::new(fixture("images"));
+        let count = u32::try_from(doc.info().object_count).unwrap();
+        // Two objects that have a preview.
+        let visuals: Vec<Visual> = (1..=count)
+            .filter_map(|n| doc.visual(ObjRef::new(n, 0)))
+            .take(2)
+            .collect();
+        let [first, second] = visuals.as_slice() else {
+            panic!("the images fixture has two previewable objects: {visuals:?}");
+        };
+        let mut previews = Previews::default();
+        let mut rendered = |visual: &Visual| {
+            wait_until(|| match previews.get(&ctx, &doc, visual) {
+                PreviewFrame::Rendering => None,
+                _ => Some(()),
+            });
+            previews.digest(visual.obj)
+        };
+
+        let first_digest = rendered(first);
+        let second_digest = rendered(second);
+
+        assert!(first_digest.is_some(), "no bitmap for {}", first.obj);
+        assert_eq!(
+            (previews.digest(first.obj), previews.digest(second.obj)),
+            (first_digest, second_digest)
+        );
+        // Smoke: two objects, two pictures.
+        assert_ne!(first_digest, second_digest);
+    }
+
+    #[test]
     fn the_preview_thread_draws_from_the_uis_document_and_lets_go_of_it_when_cleared() {
         let ctx = Context::default();
         let doc = Arc::new(fixture("images"));

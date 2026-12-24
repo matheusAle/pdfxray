@@ -307,6 +307,13 @@ fn mask_rect(mask: &Mask, pen: Pos2, em: f32) -> Rect {
     Rect::from_min_size(pen - Vec2::splat(mask.pad * s), size)
 }
 
+/// The width of the ink of `mask` (its advance, the transparent padding left out) at `em`
+/// points.
+fn glyph_box_w(mask: &Mask, em: f32) -> f32 {
+    let w = f32_from_u32(mask.bitmap.size.0);
+    (w - 2.0 * mask.pad) * em / mask.em
+}
+
 /// The height of the glyph box of `mask` (ascent to descent) at `em` points.
 fn glyph_box_h(mask: &Mask, em: f32) -> f32 {
     let h = f32_from_u32(mask.bitmap.size.1);
@@ -328,7 +335,7 @@ fn font(
     // The specimen's em: its design size, smaller when it would not fit, or one mask pixel per
     // screen pixel.
     let specimen_em = specimen.map(|mask| {
-        let advance = (f32_from_u32(mask.bitmap.size.0) - 2.0 * mask.pad) / mask.em;
+        let advance = glyph_box_w(mask, 1.0);
         match variant {
             Variant::Centre(PreviewScale::Actual) => mask.em / ppp,
             Variant::Centre(PreviewScale::Fit) => SPECIMEN_PT.min(width / advance.max(0.1)),
@@ -347,7 +354,7 @@ fn font(
     let cells_h = f32_from_usize(rows) * (CELL.y + CELL_GAP) - CELL_GAP;
     let cells_y = y;
     let specimen_w = match (specimen, specimen_em) {
-        (Some(mask), Some(em)) => mask_rect(mask, Pos2::ZERO, em).width(),
+        (Some(mask), Some(em)) => glyph_box_w(mask, em),
         _ => 0.0,
     };
     let content = vec2(specimen_w + 2.0 * SIDE, cells_y + cells_h.max(0.0) + BLOCK_GAP);
@@ -673,4 +680,710 @@ fn unavailable(ui: &mut Ui, title: &str, reason: &str) {
             .wrap(),
         );
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{CornerRadius, Shape};
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use pdfxray_core::numeric::usize_from_u32;
+    use pdfxray_core::{ColorSpaceVisual, ImageVisual, ShadingStop, ShadingVisual};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    /// What one drawing call laid out: the area it took, and what it returned.
+    struct Drawn<T> {
+        area: Rect,
+        out: T,
+    }
+
+    /// A harness that runs `draw` at `ppp` pixels per point and keeps the area it took.
+    fn drawn<'a, T: Default>(ppp: f32, mut draw: impl FnMut(&mut Ui) -> T + 'a) -> Harness<'a, Drawn<T>> {
+        let mut harness = Harness::builder()
+            .with_size(vec2(1200.0, 1200.0))
+            .with_pixels_per_point(ppp)
+            .with_context_setup(crate::theme::install)
+            .build_ui_state(
+                move |ui, drawn: &mut Drawn<T>| {
+                    let inner = ui.scope(|ui| draw(ui));
+                    drawn.area = inner.response.rect;
+                    drawn.out = inner.inner;
+                },
+                Drawn {
+                    area: Rect::NOTHING,
+                    out: T::default(),
+                },
+            );
+        harness.run();
+        harness
+    }
+
+    fn r() -> ObjRef {
+        ObjRef::new(5, 0)
+    }
+
+    /// A white bitmap of `size` pixels on the GPU of `ctx`.
+    fn bitmap(ctx: &egui::Context, size: (u32, u32)) -> Bitmap {
+        let (w, h) = (usize_from_u32(size.0), usize_from_u32(size.1));
+        let image = egui::ColorImage::new([w, h], vec![Color32::WHITE; w * h]);
+        Bitmap {
+            texture: ctx.load_texture("canvas-test", image, TextureOptions::NEAREST),
+            size,
+        }
+    }
+
+    fn mask(ctx: &egui::Context, size: (u32, u32), em: f32, pad: f32) -> Mask {
+        Mask {
+            bitmap: bitmap(ctx, size),
+            em,
+            pad,
+        }
+    }
+
+    fn code(hex: &str) -> CharCode {
+        CharCode {
+            value: u32::from_str_radix(hex, 16).unwrap_or(0),
+            hex: hex.to_owned(),
+            bytes: 1,
+            known: true,
+        }
+    }
+
+    fn image_visual(width: u32, height: u32) -> ImageVisual {
+        ImageVisual {
+            width,
+            height,
+            bits_per_component: Some(8),
+            color_space: Some("DeviceRGB".to_owned()),
+            image_mask: false,
+            soft_mask: false,
+        }
+    }
+
+    fn palette(n: usize) -> ColorSpaceVisual {
+        ColorSpaceVisual {
+            family: "Indexed".to_owned(),
+            summary: format!("Indexed (Base=DeviceRGB, HiVal={})", n - 1),
+            components: 1,
+            icc_profile: false,
+            swatches: (0..n)
+                .map(|i| vec![f64::from(u32::try_from(i).unwrap_or(0))])
+                .collect(),
+            columns: n,
+        }
+    }
+
+    /// The rectangle of the node `name` with `role`.
+    fn rect_of<S>(harness: &Harness<'_, S>, role: Role, name: &str) -> Rect {
+        harness.get_by_role_and_label(role, name).rect()
+    }
+
+    /// The rectangle announced as the picture of `r()`.
+    fn picture_rect<S>(harness: &Harness<'_, S>) -> Rect {
+        rect_of(harness, Role::Image, &image_label(r()))
+    }
+
+    /// Every shape of the last frame, groups flattened.
+    fn shapes<S>(harness: &Harness<'_, S>) -> Vec<Shape> {
+        fn flatten(shape: &Shape, out: &mut Vec<Shape>) {
+            match shape {
+                Shape::Vec(shapes) => shapes.iter().for_each(|shape| flatten(shape, out)),
+                other => out.push(other.clone()),
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in &harness.output().shapes {
+            flatten(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    /// Each text painted as `text`: how many rows it takes and whether it was cut.
+    fn layout_of<S>(harness: &Harness<'_, S>, text: &str) -> Vec<(usize, bool)> {
+        shapes(harness)
+            .iter()
+            .filter_map(|shape| match shape {
+                Shape::Text(t) if t.galley.text() == text => Some((t.galley.rows.len(), t.galley.elided)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The rectangle of the text painted as `text`.
+    fn text_rect<S>(harness: &Harness<'_, S>, text: &str) -> Rect {
+        shapes(harness)
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Text(t) if t.galley.text() == text => {
+                    Some(Rect::from_min_size(t.pos, t.galley.size()))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("no text `{text}`"))
+    }
+
+    #[test]
+    fn a_row_holds_as_many_whole_items_as_fit_and_at_least_one() {
+        // Two 44-point items and their 8-point gap need 96 points; three need 148.
+        let fits = [96.0, 95.0, 148.0, 10.0].map(|width| per_row(width, 44.0, 8.0));
+
+        assert_eq!(fits, [2, 1, 3, 1]);
+        // Smoke: no gap, no item: 100 / 25 is four.
+        assert_eq!(per_row(100.0, 25.0, 0.0), 4);
+    }
+
+    #[test]
+    fn a_point_lands_on_the_nearest_physical_pixel() {
+        let p = pos2(10.3, 20.8);
+
+        let retina = drawn(2.0, |ui| snap(ui, p));
+
+        assert_eq!(retina.state().out, pos2(10.5, 21.0));
+        // Smoke: at one pixel per point it lands on whole points.
+        assert_eq!(drawn(1.0, |ui| snap(ui, p)).state().out, pos2(10.0, 21.0));
+    }
+
+    #[test]
+    #[expect(clippy::float_cmp, reason = "the factors and positions compared are exact")]
+    fn an_image_is_fitted_by_a_whole_factor_on_the_side_with_less_room() {
+        // The room is the viewport less 24 a side across, and less 18 + 18 of padding, an 8-point
+        // gap and the 13-point caption down.
+        let fitted = |pixels: (u32, u32), viewport: Vec2| {
+            let harness = drawn(1.0, |ui| {
+                let shown = bitmap(ui.ctx(), pixels);
+                image(
+                    ui,
+                    &shown,
+                    &image_visual(pixels.0, pixels.1),
+                    r(),
+                    viewport,
+                    Variant::Inspector,
+                )
+            });
+            (harness.state().out, picture_rect(&harness).size())
+        };
+
+        // 2 × 1 in 100 × 400: 52 points across for 2 pixels.
+        assert_eq!(fitted((2, 1), vec2(100.0, 400.0)), (26.0, vec2(52.0, 26.0)));
+        // 1 × 2 in 400 × 100: 43 points down for 2 pixels, 21.5, so ×21.
+        assert_eq!(fitted((1, 2), vec2(400.0, 100.0)), (21.0, vec2(21.0, 42.0)));
+        // Smoke: an image that fits nowhere is shown by a fraction.
+        assert_eq!(fitted((200, 200), vec2(100.0, 400.0)).0, 0.26);
+    }
+
+    #[test]
+    fn an_image_counts_its_factor_in_screen_pixels() {
+        // 2 × 1 in 100 × 400 at two pixels per point: 26 points, 52 screen pixels, a pixel.
+        let fitted = drawn(2.0, |ui| {
+            let shown = bitmap(ui.ctx(), (2, 1));
+            image(
+                ui,
+                &shown,
+                &image_visual(2, 1),
+                r(),
+                vec2(100.0, 400.0),
+                Variant::Inspector,
+            )
+        });
+        // 1:1: a 4 × 2 image previewed at 8 × 4 pixels takes one screen pixel per preview pixel.
+        let actual = drawn(2.0, |ui| {
+            let shown = bitmap(ui.ctx(), (8, 4));
+            image(
+                ui,
+                &shown,
+                &image_visual(4, 2),
+                r(),
+                vec2(100.0, 400.0),
+                Variant::Centre(PreviewScale::Actual),
+            )
+        });
+
+        assert_eq!(
+            [
+                (fitted.state().out, picture_rect(&fitted).size()),
+                (actual.state().out, picture_rect(&actual).size()),
+            ],
+            [(52.0, vec2(52.0, 26.0)), (2.0, vec2(4.0, 2.0))]
+        );
+        // Smoke: the picture is announced as an image that can be read.
+        assert!(
+            !fitted
+                .get_by_role_and_label(Role::Image, &image_label(r()))
+                .accesskit_node()
+                .is_disabled()
+        );
+    }
+
+    #[test]
+    #[expect(clippy::float_cmp, reason = "the factors and positions compared are exact")]
+    fn an_image_larger_than_the_canvas_scrolls_to_its_margins_and_its_caption() {
+        let harness = drawn(1.0, |ui| {
+            let shown = bitmap(ui.ctx(), (300, 200));
+            image(
+                ui,
+                &shown,
+                &image_visual(300, 200),
+                r(),
+                vec2(200.0, 100.0),
+                Variant::Centre(PreviewScale::Actual),
+            )
+        });
+
+        let area = harness.state().area;
+        // 24 on each side; 18 above, the image, the 8-point gap, the 13-point caption, 18 below.
+        assert_eq!(area.size(), vec2(348.0, 257.0));
+        assert_eq!(
+            picture_rect(&harness),
+            Rect::from_min_size(area.min + vec2(24.0, 18.0), vec2(300.0, 200.0))
+        );
+        // Smoke: shown 1:1.
+        assert_eq!(harness.state().out, 1.0);
+    }
+
+    /// The area `picture` takes and where it puts a `pixels` bitmap in `viewport`.
+    fn picture_in(ppp: f32, pixels: (u32, u32), viewport: Vec2, variant: Variant) -> (Vec2, Rect) {
+        let harness = drawn(ppp, |ui| {
+            let shown = bitmap(ui.ctx(), pixels);
+            picture(ui, &shown, r(), viewport, variant);
+        });
+        let area = harness.state().area;
+        let at = picture_rect(&harness);
+        (area.size(), at.translate(-area.min.to_vec2()))
+    }
+
+    #[test]
+    fn a_drawing_shrinks_to_fit_its_longer_side_and_sits_in_the_middle() {
+        let fit = Variant::Centre(PreviewScale::Fit);
+        let square = vec2(236.0, 236.0);
+
+        // 200 × 200 of room inside 18 points of padding: halved either way.
+        assert_eq!(
+            [
+                picture_in(1.0, (400, 100), square, fit),
+                picture_in(1.0, (100, 400), square, fit),
+            ],
+            [
+                (square, Rect::from_min_size(pos2(18.0, 93.0), vec2(200.0, 50.0))),
+                (square, Rect::from_min_size(pos2(93.0, 18.0), vec2(50.0, 200.0))),
+            ]
+        );
+        // Smoke: a small one is never enlarged.
+        assert_eq!(
+            picture_in(1.0, (40, 20), square, Variant::Inspector),
+            (square, Rect::from_min_size(pos2(98.0, 108.0), vec2(40.0, 20.0)))
+        );
+    }
+
+    #[test]
+    fn a_drawing_shown_one_to_one_takes_a_screen_pixel_per_pixel_and_scrolls_past_its_padding() {
+        let actual = Variant::Centre(PreviewScale::Actual);
+
+        // At two pixels per point, 400 × 100 pixels are 200 × 50 points.
+        assert_eq!(
+            picture_in(2.0, (400, 100), vec2(236.0, 236.0), actual),
+            (
+                vec2(236.0, 236.0),
+                Rect::from_min_size(pos2(18.0, 93.0), vec2(200.0, 50.0))
+            )
+        );
+        // Larger than its canvas: the area is the drawing and 18 points around it.
+        assert_eq!(
+            picture_in(1.0, (400, 300), vec2(200.0, 200.0), actual),
+            (
+                vec2(436.0, 336.0),
+                Rect::from_min_size(pos2(18.0, 18.0), vec2(400.0, 300.0))
+            )
+        );
+        // Smoke: fitted, the same drawing shrinks into the canvas.
+        assert_eq!(
+            picture_in(1.0, (400, 300), vec2(200.0, 200.0), Variant::Inspector)
+                .1
+                .size()
+                .round(),
+            vec2(164.0, 123.0)
+        );
+    }
+
+    /// What `font` draws in `viewport`: the area it takes, and the specimen's rectangle in it.
+    fn specimen_in(ppp: f32, pixels: (u32, u32), viewport: Vec2, variant: Variant) -> (Vec2, Rect) {
+        let harness = drawn(ppp, |ui| {
+            let specimen = mask(ui.ctx(), pixels, 100.0, 10.0);
+            font(ui, Some(&specimen), &[], r(), viewport, variant);
+        });
+        let area = harness.state().area;
+        (area.size(), picture_rect(&harness).translate(-area.min.to_vec2()))
+    }
+
+    #[test]
+    fn a_specimen_too_wide_for_its_size_shrinks_to_the_canvas() {
+        // 100 pixels per em, 10 of padding: 420 pixels are a 4-em line, 820 an 8-em one. The room
+        // is the viewport less 24 a side: 200 points, so 50 points an em, or 25.
+        assert_eq!(
+            [
+                specimen_in(
+                    1.0,
+                    (420, 100),
+                    vec2(248.0, 400.0),
+                    Variant::Centre(PreviewScale::Fit)
+                )
+                .1,
+                specimen_in(1.0, (820, 100), vec2(248.0, 160.0), Variant::Inspector).1,
+            ],
+            [
+                Rect::from_min_size(pos2(19.0, 13.0), vec2(210.0, 50.0)),
+                Rect::from_min_size(pos2(22.0, 16.0), vec2(205.0, 25.0)),
+            ]
+        );
+        // Smoke: a short one keeps its design size of 56 points.
+        assert_eq!(
+            specimen_in(
+                1.0,
+                (120, 100),
+                vec2(248.0, 400.0),
+                Variant::Centre(PreviewScale::Fit)
+            )
+            .1
+            .size()
+            .round(),
+            vec2(67.0, 56.0)
+        );
+    }
+
+    #[test]
+    fn a_specimen_fitted_to_the_canvas_does_not_make_it_scroll() {
+        // The 4-em line above, fitted to the 248-point canvas: its ink takes the 200 points
+        // between the two 24-point sides, and its transparent padding needs no extra room.
+        let (area, _) = specimen_in(
+            1.0,
+            (420, 100),
+            vec2(248.0, 400.0),
+            Variant::Centre(PreviewScale::Fit),
+        );
+
+        // The content is shorter than the canvas too, so the area is the canvas.
+        assert_eq!(area, vec2(248.0, 400.0));
+        // Smoke: in the Inspector the same line fits its canvas too.
+        let (area, _) = specimen_in(1.0, (420, 100), vec2(248.0, 160.0), Variant::Inspector);
+        assert_eq!(area, vec2(248.0, 160.0));
+    }
+
+    #[test]
+    fn a_specimen_shown_one_to_one_takes_a_screen_pixel_per_pixel_and_scrolls_past_its_sides() {
+        let actual = Variant::Centre(PreviewScale::Actual);
+
+        // At two pixels per point, a 100-pixel em is 50 points.
+        assert_eq!(
+            specimen_in(2.0, (420, 100), vec2(248.0, 400.0), actual).1,
+            Rect::from_min_size(pos2(19.0, 13.0), vec2(210.0, 50.0))
+        );
+        // Wider than the canvas: 24 points on each side of its 400-point ink (the padding
+        // overhangs). Down: 18, the 80-point glyph box, 18 to the caption, the 13-point caption
+        // and 5, then 18.
+        assert_eq!(
+            specimen_in(1.0, (420, 100), vec2(248.0, 100.0), actual),
+            (
+                vec2(448.0, 152.0),
+                Rect::from_min_size(pos2(14.0, 8.0), vec2(420.0, 100.0))
+            )
+        );
+        // Smoke: a narrow one leaves the canvas as it is.
+        assert_eq!(
+            specimen_in(1.0, (120, 100), vec2(248.0, 200.0), actual).0,
+            vec2(248.0, 200.0)
+        );
+    }
+
+    #[test]
+    fn glyph_cells_fill_rows_under_their_caption_and_the_canvas_scrolls_to_the_last_row() {
+        // 104 points of room hold two 44-point cells and their 8-point gap.
+        let harness = drawn(1.0, |ui| {
+            let glyphs: Vec<(CharCode, Mask)> = ["41", "42", "43"]
+                .into_iter()
+                .map(|hex| (code(hex), mask(ui.ctx(), (24, 30), 24.0, 2.0)))
+                .collect();
+            font(
+                ui,
+                None,
+                &glyphs,
+                r(),
+                vec2(152.0, 100.0),
+                Variant::Centre(PreviewScale::Fit),
+            );
+        });
+
+        let area = harness.state().area;
+        let cells: Vec<Rect> = ["Glyph 41", "Glyph 42", "Glyph 43"]
+            .map(|name| rect_of(&harness, Role::Image, name).translate(-area.min.to_vec2()))
+            .into();
+        // The caption takes 18 + 13 + 5 points; then rows of 56-point cells, 8 apart.
+        assert_eq!(
+            cells,
+            [
+                Rect::from_min_size(pos2(24.0, 36.0), CELL),
+                Rect::from_min_size(pos2(76.0, 36.0), CELL),
+                Rect::from_min_size(pos2(24.0, 100.0), CELL),
+            ]
+        );
+        // Two rows, 120 points, and 18 under them.
+        assert_eq!(area.size(), vec2(152.0, 174.0));
+        // The caption is wider than the room: cut on one line, not wrapped.
+        assert_eq!(layout_of(&harness, GLYPHS_LABEL), [(1, true)]);
+        // Smoke: without a specimen, the cells are announced as the picture.
+        assert_eq!(
+            picture_rect(&harness).translate(-area.min.to_vec2()),
+            Rect::from_min_max(pos2(24.0, 36.0), pos2(120.0, 156.0))
+        );
+    }
+
+    #[test]
+    fn the_not_embedded_frame_keeps_its_text_inside_its_padding_and_cuts_what_does_not_fit() {
+        // A narrow canvas: the frame is 126 points wide, the title and why 70, the rest 94.
+        let harness = drawn(1.0, |ui| {
+            not_embedded(ui, vec2(150.0, 300.0), Variant::Centre(PreviewScale::Fit));
+        });
+
+        let frame = shapes(&harness)
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Rect(r) if r.fill == tokens::WARN_FRAME => Some(r.rect),
+                _ => None,
+            })
+            .expect("the frame");
+        let texts = [
+            NOT_EMBEDDED,
+            NOT_EMBEDDED_WHY,
+            pdfxray_core::SPECIMEN,
+            FALLBACK_LABEL,
+        ];
+        let inside = frame.shrink(FRAME_PAD).x_range();
+        let outside: Vec<&str> = texts
+            .into_iter()
+            .filter(|text| {
+                let x = text_rect(&harness, text).x_range();
+                x.min < inside.min || x.max > inside.max
+            })
+            .collect();
+        assert_eq!(outside, Vec::<&str>::new(), "the frame {frame:?}");
+        // Why wraps; the others are cut on one line.
+        let why = layout_of(&harness, NOT_EMBEDDED_WHY);
+        assert_eq!(
+            texts.map(|text| layout_of(&harness, text)),
+            [vec![(1, true)], why.clone(), vec![(1, true)], vec![(1, true)]]
+        );
+        // Smoke: why takes more than one row and is not cut.
+        assert!(why[0].0 > 1 && !why[0].1, "{why:?}");
+    }
+
+    #[test]
+    fn a_not_embedded_frame_taller_than_its_canvas_starts_at_its_inset() {
+        let harness = drawn(1.0, |ui| not_embedded(ui, vec2(400.0, 60.0), Variant::Inspector));
+
+        let area = harness.state().area;
+        let frame = shapes(&harness)
+            .iter()
+            .find_map(|shape| match shape {
+                Shape::Rect(r) if r.fill == tokens::WARN_FRAME => Some(r.rect),
+                _ => None,
+            })
+            .expect("the frame");
+        assert_eq!(frame.min, area.min + vec2(FRAME_INSET, FRAME_INSET));
+        // Smoke: it is taller than the canvas.
+        assert!(frame.height() > area.height(), "{frame:?} in {area:?}");
+    }
+
+    #[test]
+    #[expect(clippy::float_cmp, reason = "the factors and positions compared are exact")]
+    fn a_stop_between_the_ends_of_a_bar_has_its_values_centred_under_it() {
+        let stop = |t: f64, color: [f64; 3]| ShadingStop {
+            t,
+            position: t,
+            color: color.to_vec(),
+        };
+        let shading = ShadingVisual {
+            shading_type: Some(2),
+            summary: "axial (type 2), DeviceRGB".to_owned(),
+            color_space: Some("DeviceRGB".to_owned()),
+            area: None,
+            axis: None,
+            extend: [false, false],
+            function_type: Some(3),
+            stops: vec![
+                stop(0.0, [1.0, 0.0, 0.0]),
+                stop(0.5, [0.0, 1.0, 0.0]),
+                stop(1.0, [0.0, 0.0, 1.0]),
+            ],
+        };
+        // A 400-point bar from 24 points in: the middle stop is at 224.
+        let harness = drawn(1.0, |ui| {
+            let shown = bitmap(ui.ctx(), (400, 1));
+            bar(
+                ui,
+                &shown,
+                &shading,
+                r(),
+                vec2(448.0, 200.0),
+                Variant::Centre(PreviewScale::Fit),
+            );
+        });
+
+        let left = harness.state().area.min.x;
+        let x = |name: &str, at: fn(Rect) -> f32| {
+            let x = at(rect_of(&harness, Role::Label, name)) - left;
+            (x * 100.0).round() / 100.0
+        };
+        assert_eq!(
+            [
+                x("0 · 1 0 0", |r| r.left()),
+                x(".50 · 0 1 0", |r| r.center().x),
+                x("1 · 0 0 1", |r| r.right()),
+            ],
+            [18.0, 224.0, 430.0]
+        );
+        // Smoke: the bar is 400 points wide.
+        assert_eq!(picture_rect(&harness).width(), 400.0);
+    }
+
+    /// Where `swatches` puts `n` palette colours in `viewport`: the area and each swatch.
+    fn swatches_in(n: usize, viewport: Vec2, variant: Variant) -> (Harness<'static, Drawn<()>>, Vec<Rect>) {
+        let colors: Vec<Color32> = (0..n)
+            .map(|i| Color32::from_gray(u8::try_from(i * 40).unwrap_or(255)))
+            .collect();
+        let space = palette(n);
+        let harness = drawn(1.0, move |ui| {
+            swatches(ui, &colors, &space, r(), viewport, variant);
+        });
+        let area = harness.state().area;
+        let rects = (0..n)
+            .map(|i| {
+                let gray = u8::try_from(i * 40).unwrap_or(255);
+                let name = swatch_label(i, Color32::from_gray(gray));
+                rect_of(&harness, Role::Image, &name).translate(-area.min.to_vec2())
+            })
+            .collect();
+        (harness, rects)
+    }
+
+    /// The texts of the labels the harness shows, top to bottom as laid out.
+    fn labels<S>(harness: &Harness<'_, S>) -> Vec<String> {
+        harness
+            .query_all_by_role(Role::Label)
+            .filter_map(|node| node.value())
+            .collect()
+    }
+
+    #[test]
+    fn swatches_shrink_a_point_at_a_time_until_they_fit_and_keep_values_down_to_24() {
+        // 94 points: 36 above for the title, 18 below, 40 left for 24-point swatches and the
+        // 16-point values under them.
+        let (exact, rects) = swatches_in(2, vec2(448.0, 94.0), Variant::Centre(PreviewScale::Fit));
+
+        assert_eq!(
+            rects,
+            [
+                Rect::from_min_size(pos2(24.0, 36.0), Vec2::splat(24.0)),
+                Rect::from_min_size(pos2(56.0, 36.0), Vec2::splat(24.0)),
+            ]
+        );
+        assert_eq!(labels(&exact), ["INDEXED PALETTE · 2 COLOURS", "0", "1"]);
+        // Smoke: in 60 points they stop shrinking at 10, without values.
+        let (floor, rects) = swatches_in(2, vec2(448.0, 60.0), Variant::Centre(PreviewScale::Fit));
+        assert_eq!(rects[0].size(), Vec2::splat(10.0));
+        assert_eq!(labels(&floor), ["INDEXED PALETTE · 2 COLOURS"]);
+    }
+
+    #[test]
+    fn swatches_fill_rows_and_one_to_one_they_keep_their_size_and_scroll() {
+        // 112 points of room hold two 40-point swatches and their 8-point gap; a row is 40, the
+        // 16-point value and 8.
+        let at = |x: f32, y: f32| Rect::from_min_size(pos2(x, y), Vec2::splat(40.0));
+        let rows = [
+            at(24.0, 36.0),
+            at(72.0, 36.0),
+            at(24.0, 100.0),
+            at(72.0, 100.0),
+            at(24.0, 164.0),
+        ];
+
+        let (fitted, fitted_rects) = swatches_in(5, vec2(160.0, 400.0), Variant::Centre(PreviewScale::Fit));
+        let (actual, actual_rects) =
+            swatches_in(5, vec2(160.0, 100.0), Variant::Centre(PreviewScale::Actual));
+
+        assert_eq!(fitted_rects, rows);
+        assert_eq!(actual_rects, rows);
+        // One to one, the three rows overflow the canvas: 36 + 184 + 18.
+        assert_eq!(actual.state().area.size(), vec2(160.0, 238.0));
+        // The title is wider than the room: cut on one line, not wrapped.
+        assert_eq!(layout_of(&fitted, "INDEXED PALETTE · 5 COLOURS"), [(1, true)]);
+        // Smoke: fitted, the canvas keeps its height.
+        assert_eq!(fitted.state().area.size(), vec2(160.0, 400.0));
+    }
+
+    #[test]
+    fn a_value_wider_than_its_swatch_is_cut_at_the_next_swatch() {
+        let space = ColorSpaceVisual {
+            family: "Lab".to_owned(),
+            summary: "Lab".to_owned(),
+            components: 3,
+            icc_profile: false,
+            swatches: vec![vec![0.25, 0.5, 0.75]],
+            columns: 1,
+        };
+        let harness = drawn(1.0, |ui| {
+            swatches(
+                ui,
+                &[Color32::GRAY],
+                &space,
+                r(),
+                vec2(448.0, 400.0),
+                Variant::Centre(PreviewScale::Fit),
+            );
+        });
+
+        let value = ".25 .50 .75";
+        let width = text_rect(&harness, value).width();
+        // Cut on one line, in the 48 points from the swatch to the next one.
+        assert_eq!(layout_of(&harness, value), [(1, true)]);
+        assert!(width > SWATCH && width <= SWATCH + SWATCH_GAP, "{width}");
+        // Smoke: the swatch keeps its 40 points.
+        assert_eq!(picture_rect(&harness).size(), Vec2::splat(SWATCH));
+    }
+
+    #[test]
+    fn the_inspector_canvas_rounds_its_top_corners_only() {
+        let visual = Visual {
+            obj: r(),
+            kind: VisualKind::Image(image_visual(2, 2)),
+        };
+        let canvas = |variant: Variant| {
+            let harness = drawn(1.0, |ui| {
+                show(ui, &Shown::Rendering, &visual, vec2(300.0, 160.0), variant);
+            });
+            let area = harness.state().area;
+            // The canvas is the last rectangle of its colour over the whole area.
+            shapes(&harness)
+                .iter()
+                .rev()
+                .find_map(|shape| match shape {
+                    Shape::Rect(r) if r.fill == tokens::CHECKER_DARK && r.rect == area => {
+                        Some(r.corner_radius)
+                    }
+                    _ => None,
+                })
+                .expect("the canvas")
+        };
+
+        assert_eq!(
+            canvas(Variant::Inspector),
+            CornerRadius {
+                nw: CANVAS_CORNER,
+                ne: CANVAS_CORNER,
+                sw: 0,
+                se: 0,
+            }
+        );
+        // Smoke: the centre card's canvas is square.
+        assert_eq!(canvas(Variant::Centre(PreviewScale::Fit)), CornerRadius::ZERO);
+    }
 }

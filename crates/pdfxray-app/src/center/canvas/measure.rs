@@ -619,4 +619,162 @@ mod tests {
             "x 144  y 72 pt · display 144, 128 · UserUnit 2"
         );
     }
+
+    #[test]
+    fn any_user_unit_other_than_exactly_1_is_mentioned() {
+        let cursor = Cursor {
+            page: Point::new(72.0, 36.0),
+            display: Point::new(72.0, 64.0),
+        };
+        // The nearest value above 1: (1 + ε) − 1 is ε, the very edge of "other than 1".
+        let nearest = 1.0 + f64::EPSILON;
+
+        assert_eq!(
+            cursor.text(&Lengths::new(Unit::Pt, nearest)),
+            format!(
+                "x 72  y 36 pt · display 72, 64 · UserUnit {}",
+                pdfxray_core::num(nearest)
+            )
+        );
+        // Smoke: exactly 1 is not mentioned.
+        assert_eq!(
+            cursor.text(&Lengths::new(Unit::Pt, 1.0)),
+            "x 72  y 36 pt · display 72, 64"
+        );
+    }
+
+    #[test]
+    fn boxes_exactly_the_tolerance_apart_touch_and_have_no_gap() {
+        // 0.001 is TOLERANCE exactly: 0 − 0.001 has no rounding error.
+        let side_by_side = pair((-10.0, 0.0, 0.0, 10.0), (0.001, 0.0, 10.0, 10.0));
+        let stacked = pair((0.0, -10.0, 10.0, 0.0), (0.0, 0.001, 10.0, 10.0));
+
+        for c in [side_by_side, stacked] {
+            assert_eq!(
+                (c.gap(), c.gap_segments(), c.intersection()),
+                (
+                    Gap {
+                        kind: GapKind::Touching,
+                        distance: 0.0
+                    },
+                    vec![],
+                    None
+                ),
+                "{c:?}"
+            );
+        }
+        // Side by side, the widths neither cover each other nor are apart: they share nothing.
+        assert_eq!(side_by_side.horizontal(), Horizontal::Overlap(0.0));
+        // Smoke: a hair more is a gap, with its segment.
+        let apart = pair((-10.0, 0.0, 0.0, 10.0), (0.002, 0.0, 10.0, 10.0));
+        assert_eq!(
+            apart.gap(),
+            Gap {
+                kind: GapKind::Horizontal { a_left: true },
+                distance: 0.002
+            }
+        );
+        assert_eq!(apart.horizontal(), Horizontal::Apart(0.002));
+        assert_eq!(
+            apart.gap_segments(),
+            [(Point::new(0.0, 5.0), Point::new(0.002, 5.0))]
+        );
+    }
+
+    #[test]
+    fn boxes_overlapping_by_exactly_the_tolerance_only_touch() {
+        // 0.001 − 0 is TOLERANCE exactly.
+        let across = pair((-10.0, 0.0, 0.001, 10.0), (0.0, 0.0, 10.0, 10.0));
+        let down = pair((0.0, -10.0, 10.0, 0.001), (0.0, 0.0, 10.0, 10.0));
+
+        for c in [across, down] {
+            assert_eq!(
+                (c.intersection(), c.overlap_depth(), c.gap().kind),
+                (None, None, GapKind::Touching),
+                "{c:?}"
+            );
+        }
+        // Smoke: twice that is an overlap, with its region.
+        let overlapping = pair((-10.0, 0.0, 0.002, 10.0), (0.0, 0.0, 10.0, 10.0));
+        assert_eq!(overlapping.intersection(), Some(Rect::new(0.0, 0.0, 0.002, 10.0)));
+        assert_eq!(overlapping.gap().kind, GapKind::Overlap);
+    }
+
+    #[test]
+    fn a_gap_of_exactly_the_tolerance_across_does_not_make_a_vertical_gap_diagonal() {
+        // x: 0.001 apart (TOLERANCE, touching); y: 5 apart.
+        let above = pair((-10.0, -10.0, 0.0, 0.0), (0.001, 5.0, 10.0, 10.0));
+        // x: 5 apart; y: 0.001 apart.
+        let beside = pair((-10.0, -10.0, 0.0, 0.0), (5.0, 0.001, 10.0, 10.0));
+
+        assert_eq!(
+            above.gap(),
+            Gap {
+                kind: GapKind::Vertical { a_above: false },
+                distance: 5.0
+            }
+        );
+        assert_eq!(
+            beside.gap(),
+            Gap {
+                kind: GapKind::Horizontal { a_left: true },
+                distance: 5.0
+            }
+        );
+        // Smoke: apart by more than the tolerance both ways is diagonal.
+        assert_eq!(
+            pair((-10.0, -10.0, 0.0, 0.0), (5.0, 5.0, 10.0, 10.0)).gap().kind,
+            GapKind::Diagonal
+        );
+    }
+
+    #[test]
+    fn a_width_within_the_tolerance_of_another_counts_as_covering_it() {
+        // Each pair is off by exactly TOLERANCE on one edge: 0 + 0.001 and 0.001 − 0.001 are exact.
+        let cases = [
+            // B's left edge 0.001 right of A's.
+            pair((0.0, 0.0, 10.0, 10.0), (0.001, 0.0, 20.0, 10.0)),
+            // B's right edge 0.001 left of A's.
+            pair((-10.0, 0.0, 0.001, 10.0), (-20.0, 0.0, 0.0, 10.0)),
+            // A's left edge 0.001 right of B's.
+            pair((0.001, 0.0, 20.0, 10.0), (0.0, 0.0, 10.0, 10.0)),
+            // A's right edge 0.001 left of B's.
+            pair((-20.0, 0.0, 0.0, 10.0), (-10.0, 0.0, 0.001, 10.0)),
+        ];
+
+        assert_eq!(
+            cases.map(|c| c.horizontal()),
+            [
+                Horizontal::BCoversA,
+                Horizontal::BCoversA,
+                Horizontal::ACoversB,
+                Horizontal::ACoversB
+            ]
+        );
+        assert_eq!(
+            [is_aligned(0.001), is_aligned(-0.001), is_aligned(0.0011)],
+            [true, true, false]
+        );
+        // Smoke: off by twice the tolerance, neither covers the other.
+        assert_eq!(
+            pair((0.0, 0.0, 10.0, 10.0), (0.002, 0.0, 20.0, 10.0)).horizontal(),
+            Horizontal::Overlap(9.998)
+        );
+    }
+
+    #[test]
+    fn a_vertical_gap_segment_runs_at_the_middle_of_the_edge_the_boxes_share() {
+        // a: x 0..10, b: x 10..30, 10 above it: they share the line x = 10.
+        let c = pair((0.0, 0.0, 10.0, 10.0), (10.0, 20.0, 30.0, 30.0));
+
+        assert_eq!(
+            c.gap_segments(),
+            [(Point::new(10.0, 10.0), Point::new(10.0, 20.0))]
+        );
+        // Smoke: sharing x 5..10, the segment runs at 7.5.
+        assert_eq!(
+            pair((0.0, 0.0, 10.0, 10.0), (5.0, 20.0, 30.0, 30.0)).gap_segments(),
+            [(Point::new(7.5, 10.0), Point::new(7.5, 20.0))]
+        );
+    }
 }

@@ -788,3 +788,88 @@ fn side_by_side_nodes_have_a_horizontal_gap_and_edges_that_are_off() {
     );
     assert_eq!(harness.state().state.comparison().unwrap().gap_x(), 18.0);
 }
+
+#[test]
+fn a_click_on_the_length_pill_reaches_the_page_and_starts_the_next_line() {
+    let mut harness = minimal_at_100();
+    let origin = page_origin(&harness, 0);
+    toggle_measure(&mut harness);
+    // A level line across the middle of the 200 x 100 page: 160 points long.
+    click_at(&mut harness, origin + vec2(20.0, 70.0));
+    click_at(&mut harness, origin + vec2(180.0, 70.0));
+    let pill = common::named(&harness, Region::Center, Role::Label, "160 pt")
+        .first()
+        .expect("the pill on the line")
+        .rect();
+
+    click_at(&mut harness, pill.center());
+
+    // The click went through: a new line starts where it landed, nothing measured yet.
+    let line = harness.state().state.canvas.measure.line().unwrap();
+    let at = expected_point("minimal-one-page", 0, origin, pill.center());
+    let thousandths = |p: Point| ((p.x * 1000.0).round(), (p.y * 1000.0).round());
+    assert_eq!((line.to, thousandths(line.from)), (None, thousandths(at)));
+    // Smoke: the pill went with the old line.
+    assert_eq!(
+        common::named(&harness, Region::Center, Role::Label, "160 pt").len(),
+        0
+    );
+}
+
+#[test]
+fn a_zoom_gesture_of_no_measurable_size_does_not_zoom() {
+    let mut harness = minimal_at_100();
+    let page = page_origin(&harness, 0) + vec2(50.0, 50.0);
+    harness.hover_at(page);
+    harness.run();
+
+    // The smallest factor above 1 a gesture can carry.
+    harness.event(egui::Event::Zoom(1.0 + f32::EPSILON));
+    harness.run();
+
+    assert_eq!(harness.state().state.canvas.zoom, 1.0);
+    // Smoke: a real pinch zooms.
+    harness.event(egui::Event::Zoom(1.25));
+    harness.run();
+    assert!(harness.state().state.canvas.zoom > 1.0);
+}
+
+#[test]
+fn in_the_corner_of_the_view_the_readout_moves_under_the_pointer_and_the_crosshair_stays() {
+    let mut harness = minimal_at_100();
+    // At 800 % the page runs past the view's right and bottom edges.
+    harness.state_mut().state.set_zoom(8.0);
+    harness.run();
+    wait_for_render(&mut harness);
+    toggle_measure(&mut harness);
+    // Clear of the scroll bars along the edges.
+    let corner = common::canvas_view(&harness).max - vec2(20.0, 20.0);
+
+    harness.hover_at(corner);
+    harness.run();
+    // The readout's frame (its labels and the 8 × 5 point margin around them) covers the pointer.
+    let readout = common::nodes_in(&harness, Region::Center, Role::Label)
+        .into_iter()
+        .filter(|n| {
+            n.value()
+                .is_some_and(|t| t.starts_with("x ") || t.starts_with("inside"))
+        })
+        .map(|n| n.rect())
+        .reduce(egui::Rect::union)
+        .expect("the readout");
+    assert!(
+        readout.expand2(vec2(8.0, 5.0)).contains(corner),
+        "{readout:?} {corner:?}"
+    );
+    // The readout is kept inside the view, so it sits under the pointer here; frame after frame
+    // the page keeps the pointer, and the readout stays.
+    let mut frames = Vec::new();
+    for _ in 0..4 {
+        harness.step();
+        frames.push(centre_texts(&harness).iter().any(|t| t.starts_with("x ")));
+    }
+
+    assert_eq!(frames, [true; 4]);
+    // Smoke: the cursor is on the page in the status bar's coordinates too.
+    assert!(harness.state().state.canvas.cursor.is_some());
+}

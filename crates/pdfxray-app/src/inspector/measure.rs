@@ -284,6 +284,67 @@ mod tests {
     }
 
     #[test]
+    fn exactly_the_touch_tolerance_either_way_is_still_touching() {
+        // TOUCH is 0.0001 pt: an overlap or a gap of exactly that much touches.
+        assert_eq!(
+            [axis_text(TOUCH, &pt()), axis_text(-TOUCH, &pt())],
+            ["touching", "touching"]
+        );
+        // Smoke: twice that is a measured overlap or gap.
+        assert_eq!(
+            [axis_text(2.0 * TOUCH, &pt()), axis_text(-2.0 * TOUCH, &pt())],
+            ["overlap 0.0002 pt", "gap 0.0002 pt"]
+        );
+    }
+
+    #[test]
+    fn exactly_one_pixel_is_not_under_a_pixel() {
+        let canvas = OnScreen {
+            pixels_per_point: 1.0,
+            at: "100%".to_owned(),
+        };
+
+        assert_eq!(on_screen_text(1.0, &canvas), "1 px @100%");
+        // Smoke: a hair less is.
+        assert_eq!(on_screen_text(0.99, &canvas), "0.99 px @100% · under a pixel");
+    }
+
+    /// The colour *Between A and B* paints its On screen value in, for boxes `gap` points apart
+    /// side by side on a screen of `pixels_per_point`.
+    fn on_screen_colour(gap: f64, pixels_per_point: f64) -> egui::Color32 {
+        let comparison = Comparison {
+            first: Rect::new(0.0, 0.0, 10.0, 10.0),
+            second: Rect::new(10.0 + gap, 0.0, 20.0, 10.0),
+        };
+        let screen = OnScreen {
+            pixels_per_point,
+            at: "here".to_owned(),
+        };
+        let text = on_screen_text(gap, &screen);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(vec2(340.0, 400.0))
+            .with_context_setup(crate::theme::install)
+            .build_ui(move |ui| between(ui, &comparison, &pt(), &screen));
+        harness.run();
+        super::super::tests::colour_of(&harness, &text)
+    }
+
+    #[test]
+    fn on_screen_warns_only_for_a_length_between_nothing_and_one_pixel() {
+        // 0.6 pt at 2 px a point is 1.2 px; 0.5 pt is exactly 1 px; touching boxes are 0 px.
+        assert_eq!(
+            [
+                on_screen_colour(0.6, 2.0),
+                on_screen_colour(0.5, 2.0),
+                on_screen_colour(0.0, 1.0)
+            ],
+            [tokens::TEXT; 3]
+        );
+        // Smoke: 0.4 pt at 2 px a point is 0.8 px, under a pixel.
+        assert_eq!(on_screen_colour(0.4, 2.0), tokens::WARN);
+    }
+
+    #[test]
     fn the_big_number_is_the_gap_or_how_deep_the_boxes_overlap() {
         let apart = Comparison {
             first: Rect::new(0.0, 100.0, 50.0, 120.0),

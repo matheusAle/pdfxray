@@ -271,4 +271,25 @@ mod tests {
         assert_eq!(union(std::iter::empty()), None);
         assert_eq!(badge_text(4), "4 selected");
     }
+
+    #[test]
+    fn two_selected_nodes_anchor_the_action_bar_under_both_without_the_group_hairline() {
+        let mut state = AppState::default();
+        crate::test_support::install_fixture(&mut state, "tagged-simple");
+        let boxes = state.tag_boxes(0);
+        state.select(boxes[0].id.clone());
+        state.select_additional(boxes[1].id.clone());
+        let rects: Vec<Rect> = state.selection_rects().into_iter().map(|(_, s)| s.rect).collect();
+        assert_eq!(rects.len(), 2);
+
+        let layer = collect(&state, 0);
+
+        assert_eq!(
+            (layer.count, layer.bar_anchor, layer.group, layer.members),
+            (2, union(rects.into_iter()), None, Vec::new())
+        );
+        // Smoke: one node alone has no bar of the selection.
+        state.select(boxes[0].id.clone());
+        assert_eq!(collect(&state, 0).bar_anchor, None);
+    }
 }
