@@ -798,6 +798,56 @@ startxref\n116\n%%EOF\n";
     }
 
     #[test]
+    fn without_free_gaps_a_sparse_table_has_one_subsection_per_run() {
+        // Objects 2 and 5 only, and no `free_gaps()`: the gaps 1, 3 and 4 are left out, so the
+        // table is three one-entry subsections (0, 2, 5) instead of one dense `0 6`.
+        let mut w = PdfWriter::new(PdfVersion::V1_4);
+        w.object(5, "<< /Type /Pages /Kids [] /Count 0 >>");
+        w.object(2, "<< /Type /Catalog /Pages 5 0 R >>");
+        w.finish_table(&Trailer::new(2)).unwrap();
+        let out = w.into_output().unwrap();
+
+        let rev = &out.revisions[0];
+        let xref = text(&out.bytes[usize::try_from(rev.xref_offset).unwrap()..]);
+        let lines: Vec<&str> = xref.lines().take(7).collect();
+        assert_eq!(
+            lines,
+            [
+                "xref",
+                "0 1",
+                "0000000000 65535 f ",
+                "2 1",
+                &format!("{:010} 00000 n ", entry_offset(rev, 2)),
+                "5 1",
+                &format!("{:010} 00000 n ", entry_offset(rev, 5)),
+            ]
+        );
+        // Smoke: /Size still counts past the highest number, gaps included.
+        assert!(xref.contains("trailer\n<< /Size 6 /Root 2 0 R"), "{xref}");
+    }
+
+    #[test]
+    fn an_empty_revision_is_the_free_list_head_alone_with_size_one() {
+        // No object at all: the table holds only entry 0, and /Size is 1 (highest number 0, + 1).
+        let mut w = PdfWriter::new(PdfVersion::V1_4);
+        w.finish_table(&Trailer::new(1)).unwrap();
+        let out = w.into_output().unwrap();
+
+        // Header 9 bytes + marker 6 bytes: the xref starts at 15.
+        let expected = format!(
+            "%PDF-1.4\n%\u{e2}\u{e3}\u{cf}\u{d3}\n\
+             xref\n0 1\n0000000000 65535 f \n\
+             trailer\n<< /Size 1 /Root 1 0 R /ID [<{FIXED_ID_HEX}> <{FIXED_ID_HEX}>] >>\n\
+             startxref\n15\n%%EOF\n"
+        );
+        let actual: String = out.bytes.iter().map(|&b| char::from(b)).collect();
+        assert_eq!(actual, expected);
+        // Smoke: the revision is recorded, with no objects in it.
+        assert_eq!(out.revisions[0].objects(), Vec::<u32>::new());
+        assert_eq!(out.revisions[0].xref_offset, 15);
+    }
+
+    #[test]
     fn xref_entries_are_exactly_twenty_bytes() {
         let out = tiny_table();
         let xref = &out.bytes[usize::try_from(out.revisions[0].xref_offset).unwrap()..];
@@ -961,24 +1011,7 @@ startxref\n116\n%%EOF\n";
         assert_eq!(rev.objects(), vec![1, 2, 3, 4, 5]);
         assert_eq!(rev.compressed(), vec![(3, 2, 0), (4, 2, 1)]);
 
-        let at = usize::try_from(rev.xref_offset).unwrap();
-        let obj = &out.bytes[at..];
-        let header_end = obj
-            .windows(8)
-            .position(|w| w == b"stream\n\x00")
-            .map(|p| p + 7)
-            .unwrap();
-        let rows = &obj[header_end..header_end + 6 * XREF_STREAM_ROW_LEN];
-        let decoded: Vec<(u8, u32, u16)> = rows
-            .chunks(XREF_STREAM_ROW_LEN)
-            .map(|r| {
-                (
-                    r[0],
-                    u32::from_be_bytes([r[1], r[2], r[3], r[4]]),
-                    u16::from_be_bytes([r[5], r[6]]),
-                )
-            })
-            .collect();
+        let (header, decoded) = xref_stream_rows(&out, rev, 6);
         assert_eq!(
             decoded,
             vec![
@@ -990,9 +1023,65 @@ startxref\n116\n%%EOF\n";
                 (1, u32::try_from(rev.xref_offset).unwrap(), 0),
             ]
         );
-        let header = text(&obj[..header_end]);
         assert!(header.starts_with("5 0 obj\n<< /Type /XRef /W [1 4 2] /Index [0 6] /Size 6 /Root 1 0 R"));
         assert!(header.contains("/Length 42 >>"));
+    }
+
+    /// The dictionary text of `rev`'s cross-reference stream and its first `count` rows, decoded
+    /// as `(type, field 2, field 3)`.
+    fn xref_stream_rows(out: &Output, rev: &RevisionRecord, count: usize) -> (String, Vec<(u8, u32, u16)>) {
+        let at = usize::try_from(rev.xref_offset).unwrap();
+        let obj = &out.bytes[at..];
+        let header_end = obj
+            .windows(10)
+            .position(|w| w == b">>\nstream\n")
+            .map(|p| p + 10)
+            .unwrap();
+        let rows = obj[header_end..header_end + count * XREF_STREAM_ROW_LEN]
+            .chunks(XREF_STREAM_ROW_LEN)
+            .map(|r| {
+                (
+                    r[0],
+                    u32::from_be_bytes([r[1], r[2], r[3], r[4]]),
+                    u16::from_be_bytes([r[5], r[6]]),
+                )
+            })
+            .collect();
+        (text(&obj[..header_end]), rows)
+    }
+
+    #[test]
+    fn corrupted_offsets_are_written_into_the_xref_stream_rows() {
+        // Objects 1 and 2 plus the cross-reference stream 3; only object 2's row lies, by +7.
+        let mut w = PdfWriter::new(PdfVersion::V1_5);
+        w.object(1, "<< /Type /Catalog >>");
+        w.object(2, "<< /A 1 >>");
+        w.corrupt_offset(2, 7);
+        w.finish_xref_stream(3, &Trailer::new(1)).unwrap();
+        let out = w.into_output().unwrap();
+
+        let rev = &out.revisions[0];
+        let offset = |obj: u32| u32::try_from(entry_offset(rev, obj)).unwrap();
+        let (_, rows) = xref_stream_rows(&out, rev, 4);
+        assert_eq!(
+            rows,
+            vec![
+                (0, 0, 65535),
+                (1, offset(1), 0),
+                (1, offset(2) + 7, 0),
+                (1, offset(3), 0),
+            ]
+        );
+        assert_eq!(
+            rev.offset_mismatches,
+            vec![OffsetMismatch {
+                obj: 2,
+                recorded: entry_offset(rev, 2) + 7,
+                actual: entry_offset(rev, 2),
+            }]
+        );
+        // Smoke: the record keeps the true offsets, so object 2 really starts where it says.
+        assert!(out.bytes[usize::try_from(entry_offset(rev, 2)).unwrap()..].starts_with(b"2 0 obj\n"));
     }
 
     #[test]

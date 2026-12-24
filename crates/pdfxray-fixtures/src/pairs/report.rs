@@ -872,3 +872,232 @@ pub(super) fn split_at_tokens(content: &str, n: usize) -> Vec<String> {
     parts.push(content[start..].to_owned());
     parts
 }
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::deflate::zlib;
+
+    /// The body of the object labelled `label` in `side`'s file, between `N 0 obj\n` and
+    /// `\nendobj`.
+    fn object_text(side: &Side, label: &str) -> String {
+        let number = side.number(label).unwrap();
+        let pdf: String = side.pdf.iter().map(|&b| char::from(b)).collect();
+        let header = format!("\n{number} 0 obj\n");
+        let start = pdf.find(&header).unwrap() + header.len();
+        let end = start + pdf[start..].find("\nendobj\n").unwrap();
+        pdf[start..end].to_owned()
+    }
+
+    /// The data of the unfiltered stream labelled `label`, one operation per line.
+    fn stream_lines(side: &Side, label: &str) -> Vec<String> {
+        let body = object_text(side, label);
+        let start = body.find(">>\nstream\n").unwrap() + ">>\nstream\n".len();
+        let end = body.rfind("\nendstream").unwrap();
+        body[start..end].lines().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn a_moved_figure_moves_its_ink_and_its_layout_box_by_offset_plus_delta() {
+        // Every coordinate is offset by (2, -2), and the chart on page 0 is moved by a further
+        // (5, 7). Its fills span [30 148 150 230], so ink and /BBox move by (7, 5) to
+        // [37 153 157 235]; the other page 0 elements move by the offset only.
+        let side = build(&Edit {
+            offset: (2, -2),
+            moved: Some(("el.chart", (5, 7))),
+            ..Edit::default()
+        })
+        .unwrap();
+
+        assert_eq!(
+            stream_lines(&side, "content.0"),
+            [
+                "/H1 << /MCID 0 >> BDC BT /F1 20 Tf 32 348 Td (Quarterly report) Tj ET EMC",
+                "/P << /MCID 1 >> BDC BT /F1 11 Tf 32 318 Td (This report covers the third quarter.) Tj ET EMC",
+                "/H2 << /MCID 2 >> BDC BT /F1 14 Tf 32 288 Td (Background) Tj ET EMC",
+                "/P << /MCID 3 >> BDC BT /F1 11 Tf 32 264 Td (Revenue grew in every region.) Tj ET EMC",
+                "/Figure << /MCID 4 >> BDC q 0.25 g 37 153 120 1 re f 47 155 25 60 re f 87 155 25 80 re f \
+                 127 155 25 45 re f Q EMC",
+                "/Artifact << /Type /Pagination /Subtype /Footer >> BDC BT /F1 9 Tf 137 18 Td (Page 1) Tj ET EMC",
+            ]
+        );
+        let n = |label: &str| side.number(label).unwrap();
+        assert_eq!(
+            object_text(&side, "el.chart"),
+            format!(
+                "<< /Type /StructElem /S /Figure /P {} 0 R /Pg {} 0 R /K 4 /Alt (Bar chart of revenue by region) \
+                 /A << /O /Layout /BBox [37 153 157 235] >> >>",
+                n("el.document"),
+                n("page.0")
+            )
+        );
+        // Smoke: the flow diagram on page 1, not moved, spans [30 200 180 240] and shifts by the
+        // offset alone.
+        assert_eq!(
+            object_text(&side, "el.flow"),
+            format!(
+                "<< /Type /StructElem /S /Figure /P {} 0 R /Pg {} 0 R /K 3 /Alt (Flow diagram of the audit) \
+                 /A << /O /Layout /BBox [32 198 182 238] >> >>",
+                n("el.document"),
+                n("page.1")
+            )
+        );
+    }
+
+    #[test]
+    fn stable_numbering_keeps_the_base_numbers_and_continues_after_the_largest() {
+        // Base numbers `a` 7 and `c` 2; `b` and `d` are new, so they get 8 and 9.
+        let base = Numbering::from([("a".to_owned(), 7), ("c".to_owned(), 2)]);
+        let labels = ["a", "b", "c", "d"].map(str::to_owned);
+
+        let (numbers, order) = numbering(&labels, Numbers::Stable(&base));
+
+        let want = Numbering::from([
+            ("a".to_owned(), 7),
+            ("b".to_owned(), 8),
+            ("c".to_owned(), 2),
+            ("d".to_owned(), 9),
+        ]);
+        assert_eq!(numbers, want);
+        assert_eq!(order, labels);
+        // An empty base has no largest number: the fresh numbers start at 1, as sequential ones do.
+        let empty = Numbering::new();
+        let (from_empty, _) = numbering(&labels[..2], Numbers::Stable(&empty));
+        assert_eq!(
+            from_empty,
+            Numbering::from([("a".to_owned(), 1), ("b".to_owned(), 2)])
+        );
+        // Smoke: exactly the sequential numbering of the same labels.
+        assert_eq!(from_empty, numbering(&labels[..2], Numbers::Sequential).0);
+    }
+
+    /// The footer operation of [`rewritten_content`] for footer text `Page 1` or `Page 2` at
+    /// (135, 20): moved up 11 points, then back down with a second `Td`.
+    fn rewritten_footer(page: u32) -> String {
+        format!(
+            "/Artifact << /Type /Pagination /Subtype /Footer >> BDC BT /F1 9 Tf 135 31 Td 0 -11 Td \
+             (Page {page}) Tj ET EMC"
+        )
+    }
+
+    /// The graph [`rewritten_content`] should add for page `key`: `forms` (dictionary, data) as
+    /// `form.<key>.<i>`, then `parts` as `content.<key>.<i>`, all but the first Flate-compressed.
+    fn rewritten_graph(key: usize, forms: &[(&str, &str)], parts: &[String]) -> ObjectGraph {
+        let mut g = ObjectGraph::new();
+        for (i, (dict, data)) in forms.iter().enumerate() {
+            g.stream(format!("form.{key}.{i}"), *dict, data.as_bytes().to_vec());
+        }
+        for (i, part) in parts.iter().enumerate() {
+            if i == 0 {
+                g.stream(format!("content.{key}.{i}"), "", part.as_bytes().to_vec());
+            } else {
+                g.stream(
+                    format!("content.{key}.{i}"),
+                    "/Filter /FlateDecode",
+                    zlib(part.as_bytes()),
+                );
+            }
+        }
+        g
+    }
+
+    #[test]
+    fn two_figures_on_one_rewritten_page_alternate_cm_and_matrix() {
+        // Page key 0 holds two figures: `el.a` fills [10 20 40 60], `el.b` fills [50 60 60 65].
+        // The first form (0 + 0, even) is placed with `cm`, the second (0 + 1, odd) by `/Matrix`.
+        let leaves = [
+            Leaf {
+                label: "el.a",
+                tag: "Figure",
+                ink: Ink::Figure(vec![fill(10, 20, 30, 40)]),
+            },
+            Leaf {
+                label: "el.b",
+                tag: "Figure",
+                ink: Ink::Figure(vec![fill(50, 60, 10, 5)]),
+            },
+        ];
+        let mcids = [("el.a".to_owned(), 0), ("el.b".to_owned(), 1)];
+        let mut g = ObjectGraph::new();
+
+        let labels = rewritten_content(&mut g, 0, &leaves, &mcids, "Page 1", (135, 20));
+
+        assert_eq!(
+            labels,
+            (
+                vec![
+                    "content.0.0".to_owned(),
+                    "content.0.1".to_owned(),
+                    "content.0.2".to_owned()
+                ],
+                vec!["form.0.0".to_owned(), "form.0.1".to_owned()],
+            )
+        );
+        let ops = format!(
+            "/Figure << /MCID 0 >> BDC q 1 0 0 1 10 20 cm /Fx0 Do Q EMC\n\
+             /Figure << /MCID 1 >> BDC /Fx1 Do EMC\n{}",
+            rewritten_footer(1)
+        );
+        let parts = [
+            "/Figure << /MCID 0 >> BDC q 1 0 0 1 10 20 cm /Fx0 Do Q EMC\n/Figure <<",
+            "/MCID 1 >> BDC /Fx1 Do EMC\n/Artifact << /Type /Pagination /Subtype",
+            "/Footer >> BDC BT /F1 9 Tf 135 31 Td 0 -11 Td (Page 1) Tj ET EMC",
+        ]
+        .map(str::to_owned);
+        // The three streams are the operations cut at two spaces.
+        assert_eq!(parts.join(" "), ops);
+        let want = rewritten_graph(
+            0,
+            &[
+                (
+                    "/Type /XObject /Subtype /Form /BBox [-1 -1 31 41] /Resources << >>",
+                    "0.25 g\n0 0 m 30 0 l 30 40 l 0 40 l h f",
+                ),
+                (
+                    "/Type /XObject /Subtype /Form /BBox [-1 -1 11 6] /Matrix [1 0 0 1 50 60] /Resources << >>",
+                    "0.25 g\n0 0 m 10 0 l 10 5 l 0 5 l h f",
+                ),
+            ],
+            &parts,
+        );
+        assert_eq!(g, want);
+
+        // Smoke: on page key 1 the first figure is already odd (1 + 0), so it uses `/Matrix`.
+        let mut odd = ObjectGraph::new();
+        rewritten_content(&mut odd, 1, &leaves[..1], &mcids[..1], "Page 2", (135, 20));
+        let odd_parts = [
+            "/Figure << /MCID 0 >> BDC /Fx0 Do EMC\n/Artifact",
+            "<< /Type /Pagination /Subtype /Footer >> BDC BT",
+            "/F1 9 Tf 135 31 Td 0 -11 Td (Page 2) Tj ET EMC",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            odd_parts.join(" "),
+            format!("/Figure << /MCID 0 >> BDC /Fx0 Do EMC\n{}", rewritten_footer(2))
+        );
+        assert_eq!(
+            odd,
+            rewritten_graph(
+                1,
+                &[(
+                    "/Type /XObject /Subtype /Form /BBox [-1 -1 31 41] /Matrix [1 0 0 1 10 20] /Resources << >>",
+                    "0.25 g\n0 0 m 30 0 l 30 40 l 0 40 l h f",
+                )],
+                &odd_parts,
+            )
+        );
+    }
+
+    #[test]
+    fn a_long_token_never_yields_the_same_cut_twice() {
+        // "aaaaaaaaaa b c" is 14 bytes with spaces at 10 and 12. The cut targets for three parts
+        // are 4 and 9: both land on the space at 10, so the second cut takes the next one, 12.
+        assert_eq!(split_at_tokens("aaaaaaaaaa b c", 3), ["aaaaaaaaaa", "b", "c"]);
+        // Spaces inside a string literal are not token boundaries.
+        assert_eq!(split_at_tokens("(a b c d) Tj x", 3), ["(a b c d)", "Tj", "x"]);
+        // Smoke: the only space is the first cut, so there is no second cut and only two parts.
+        assert_eq!(split_at_tokens("aaaaaaaaaaaa b", 3), ["aaaaaaaaaaaa", "b"]);
+    }
+}

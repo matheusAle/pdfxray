@@ -229,6 +229,27 @@ mod tests {
     }
 
     #[test]
+    fn a_match_that_ends_exactly_at_the_end_of_the_input_is_still_a_back_reference() {
+        // "abcabc": three literals, then the last three bytes repeat "abc" from 3 bytes back.
+        // Bits LSB first: BFINAL 1, BTYPE 01; 'a' 'b' 'c' as 8-bit codes 0x91 0x92 0x93; length 3
+        // (code 257, 7 bits 0000001); distance 3 (code 2, 5 bits 00010); EOB 0000000 = 46 bits.
+        let packed = zlib(b"abcabc");
+
+        assert_eq!(
+            packed,
+            [
+                0x78, 0x9C, 0x4B, 0x4C, 0x4A, 0x06, 0x22, 0x00, 0x08, 0x0C, 0x02, 0x4D
+            ]
+        );
+        assert_eq!(inflate(&packed), b"abcabc");
+        // Smoke: with only two bytes left after "abc" no match is possible, so all five are
+        // literals: 3 + 5 * 8 + 7 = 50 bits, 7 bytes between header and trailer.
+        let short = zlib(b"abcab");
+        assert_eq!(short.len(), 2 + 7 + 4);
+        assert_eq!(inflate(&short), b"abcab");
+    }
+
+    #[test]
     fn adler32_matches_the_published_example() {
         // RFC 1950 style check value for "Wikipedia".
         assert_eq!(adler32(b"Wikipedia"), 0x11E6_0398);
