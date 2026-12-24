@@ -373,7 +373,13 @@ fn paints_color_over(under: &PaintItem, bbox: &Rect) -> bool {
 
 /// True for white in a device or ICC-based gray, RGB or CMYK space (1, 3 or 4 components).
 fn is_white(color: &ColorInfo) -> bool {
-    if color.pattern.is_some() || color.space == "Pattern" {
+    // In every other family a value says nothing about white: Separation and DeviceN tints are
+    // ink, Indexed values are palette indexes, and a Pattern paints its own colours.
+    let gray_rgb_or_cmyk = matches!(
+        color.space.as_str(),
+        "DeviceGray" | "CalGray" | "DeviceRGB" | "CalRGB" | "DeviceCMYK" | "ICCBased"
+    );
+    if color.pattern.is_some() || !gray_rgb_or_cmyk {
         return false;
     }
     match color.components.as_slice() {
@@ -731,5 +737,154 @@ mod tests {
         assert_eq!(heat(&plain(1.0)), None);
         assert_eq!(heat(&plain(0.5)), Some(([255, 100, 0], 120)));
         assert_eq!(heat(&plain(0.0)), Some(([255, 0, 0], 180)));
+    }
+
+    #[test]
+    fn text_alpha_is_the_alpha_of_the_paint_its_render_mode_uses() {
+        // Half-transparent strokes (CA 0.5) over opaque fills (ca 1): only stroking modes show it.
+        let text = |mode: u8| {
+            item(glyph(), INSIDE, |g| {
+                g.text.render_mode = mode;
+                g.alpha_stroke = 0.5;
+            })
+        };
+
+        let tints: Vec<Option<([u8; 3], u8)>> = [0, 1, 4, 5].map(|mode| heat(&text(mode))).to_vec();
+
+        let half = Some(([255, 100, 0], 120));
+        assert_eq!(tints, vec![None, half, None, half]);
+        // Smoke: a fill-and-stroke mode takes the lower of both.
+        assert_eq!(heat(&text(2)), half);
+    }
+
+    #[test]
+    fn every_role_class_has_its_own_entry_of_the_role_colours() {
+        let colours = RoleClass::ALL.map(role_rgba);
+
+        assert_eq!(colours, ROLE_COLORS);
+        // Smoke: the first and the last class do not share a colour.
+        assert_ne!(role_rgba(RoleClass::Heading), role_rgba(RoleClass::Other));
+    }
+
+    #[test]
+    fn boxes_that_touch_on_an_edge_intersect_and_boxes_apart_do_not() {
+        // A 10 x 10 box at the origin against neighbours on each side, touching or 1 point away.
+        let a = Rect::new(0.0, 0.0, 10.0, 10.0);
+        let others = [
+            Rect::new(10.0, 0.0, 20.0, 10.0),
+            Rect::new(-10.0, 0.0, 0.0, 10.0),
+            Rect::new(0.0, 10.0, 10.0, 20.0),
+            Rect::new(0.0, -10.0, 10.0, 0.0),
+            Rect::new(11.0, 0.0, 20.0, 10.0),
+            Rect::new(0.0, 11.0, 10.0, 20.0),
+        ];
+
+        let hits = others.map(|b| intersects(&a, &b));
+
+        assert_eq!(hits, [true, true, true, true, false, false]);
+        // Smoke: a box intersects itself.
+        assert!(intersects(&a, &a));
+    }
+
+    #[test]
+    fn pattern_paint_and_unknown_component_counts_are_never_white() {
+        let named_pattern = ColorInfo {
+            pattern: Some("P1".to_owned()),
+            ..color("DeviceRGB", &[1.0, 1.0, 1.0])
+        };
+
+        let white = [
+            is_white(&color("Pattern", &[1.0])),
+            is_white(&named_pattern),
+            is_white(&color("DeviceN", &[1.0, 1.0])),
+            is_white(&color("DeviceGray", &[])),
+        ];
+
+        assert_eq!(white, [false, false, false, false]);
+        // Smoke: the same components in a plain space are white.
+        assert!(is_white(&color("DeviceRGB", &[1.0, 1.0, 1.0])));
+    }
+
+    #[test]
+    fn full_ink_and_palette_indexes_are_not_white() {
+        // In Separation and DeviceN a tint of 1 is full colorant (ISO 32000-2 §8.6.6.4), and in
+        // Indexed the value is a palette index: none of them says the paint is white.
+        let white = [
+            is_white(&color("Separation", &[1.0])),
+            is_white(&color("DeviceN", &[1.0])),
+            is_white(&color("DeviceN", &[1.0, 1.0, 1.0])),
+            is_white(&color("Indexed", &[1.0])),
+            is_white(&color("Unknown", &[1.0])),
+        ];
+
+        assert_eq!(white, [false, false, false, false, false]);
+        // Smoke: white in the calibrated and ICC-based gray, RGB and CMYK spaces is white.
+        assert_eq!(
+            [
+                is_white(&color("CalGray", &[1.0])),
+                is_white(&color("CalRGB", &[1.0, 1.0, 1.0])),
+                is_white(&color("ICCBased", &[1.0, 1.0, 1.0])),
+                is_white(&color("ICCBased", &[0.0, 0.0, 0.0, 0.0])),
+            ],
+            [true, true, true, true]
+        );
+    }
+
+    #[test]
+    fn an_item_is_white_on_white_only_when_every_paint_it_uses_is_white() {
+        // Each item alone on the page; the default paint is black.
+        let white_fill = |g: &mut GState| g.fill = color("DeviceGray", &[1.0]);
+        let alone = |kind: PaintKind, mode: u8, edit: &dyn Fn(&mut GState)| {
+            let cap = page(vec![item(kind, INSIDE, |g| {
+                g.text.render_mode = mode;
+                edit(g);
+            })]);
+            is_white_on_white(&cap, 0)
+        };
+
+        let verdicts = [
+            alone(PaintKind::FillStroke, 0, &white_fill),
+            alone(PaintKind::FillStroke, 0, &|g| {
+                white_fill(g);
+                g.stroke = color("DeviceGray", &[1.0]);
+            }),
+            alone(glyph(), 0, &white_fill),
+            alone(glyph(), 3, &white_fill),
+            alone(glyph(), 7, &white_fill),
+        ];
+
+        // A black outline is seen; invisible text paints nothing, white or not.
+        assert_eq!(verdicts, [false, true, true, false, false]);
+        // Smoke: no item, no verdict.
+        assert!(!is_white_on_white(&page(Vec::new()), 0));
+    }
+
+    #[test]
+    fn only_fills_images_and_shadings_lay_colour_under_an_item() {
+        // Dark paint of each kind over the box of a white item; strokes, glyphs and clips leave
+        // the inside of their box white, and white fills are no colour.
+        let dark = |g: &mut GState| g.stroke = color("DeviceGray", &[0.2]);
+        let image = PaintKind::Image {
+            width: 2,
+            height: 2,
+            inline: false,
+        };
+        let under = [
+            item(PaintKind::Fill, INSIDE, dark),
+            item(PaintKind::FillStroke, INSIDE, dark),
+            item(image, INSIDE, dark),
+            item(PaintKind::Shading, INSIDE, dark),
+            item(PaintKind::Stroke, INSIDE, dark),
+            item(glyph(), INSIDE, dark),
+            item(PaintKind::Clip, INSIDE, dark),
+            item(PaintKind::Fill, INSIDE, |g| g.fill = color("DeviceGray", &[1.0])),
+        ];
+
+        let coloured = under.map(|u| paints_color_over(&u, &INSIDE));
+
+        assert_eq!(coloured, [true, true, true, true, false, false, false, false]);
+        // Smoke: a dark fill elsewhere on the page lays nothing under the item.
+        let apart = item(PaintKind::Fill, Rect::new(100.0, 100.0, 120.0, 120.0), |_| {});
+        assert!(!paints_color_over(&apart, &INSIDE));
     }
 }

@@ -340,7 +340,7 @@ fn dashes(from: PixelPoint, to: PixelPoint, dash: f32, gap: f32) -> BezPath {
 
 #[cfg(test)]
 mod tests {
-    use kurbo::Affine;
+    use kurbo::{Affine, PathEl};
     use pdfxray_core::numeric::usize_from_u32;
     use pretty_assertions::assert_eq;
 
@@ -498,5 +498,60 @@ mod tests {
         );
         // Smoke: fading twice multiplies.
         assert!((ink.fade(0.5).fade(0.5).opacity - 0.25).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn an_outline_of_width_zero_has_no_stroke() {
+        // The page rect (1, 2)-(3, 4) at identity, filled red, outlined 0 and 1 wide.
+        let page_rect = Rect::new(1.0, 2.0, 3.0, 4.0);
+        let pixel_rect = PixelRect {
+            x0: 1.0,
+            y0: 2.0,
+            x1: 3.0,
+            y1: 4.0,
+        };
+
+        let frame = |stroke| Overlay::Frame {
+            rect: pixel_rect,
+            radius: 0.0,
+            fill: Some(Ink::new(RED)),
+            stroke,
+        };
+
+        let zero = rect(page_rect, Some(RED), 0.0);
+
+        assert_eq!(zero, frame(None));
+        // Smoke: one unit wide is outlined.
+        assert_eq!(
+            rect(page_rect, Some(RED), 1.0),
+            frame(Some(Line::new(1.0, Ink::new(RED))))
+        );
+    }
+
+    #[test]
+    fn a_square_cornered_frame_is_the_four_edges_of_its_box() {
+        // The box (4, 4)-(12, 12) without a corner radius.
+        let path = frame_path(KRect::new(4.0, 4.0, 12.0, 12.0), 0.0);
+
+        assert_eq!(
+            path.elements(),
+            [
+                PathEl::MoveTo(KPoint::new(4.0, 4.0)),
+                PathEl::LineTo(KPoint::new(12.0, 4.0)),
+                PathEl::LineTo(KPoint::new(12.0, 12.0)),
+                PathEl::LineTo(KPoint::new(4.0, 12.0)),
+                PathEl::ClosePath,
+            ]
+        );
+        // Smoke: a corner radius curves the corners.
+        let rounded = frame_path(KRect::new(4.0, 4.0, 12.0, 12.0), 2.0);
+        assert!(
+            rounded
+                .elements()
+                .iter()
+                .any(|e| matches!(e, PathEl::CurveTo(..))),
+            "{:?}",
+            rounded.elements()
+        );
     }
 }

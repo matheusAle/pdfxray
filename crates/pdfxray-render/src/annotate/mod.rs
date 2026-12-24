@@ -1053,4 +1053,428 @@ mod tests {
                 .all(|r| r.x1 <= block.x1 && r.y1 <= block.y1)
         );
     }
+
+    /// A header scope with nothing naming the cell and no cells governed.
+    fn scope(scope: TableScope, source: ScopeSource) -> HeaderScope {
+        HeaderScope {
+            scope,
+            source,
+            place: HeaderPlace::FirstColumn,
+            governs: Vec::new(),
+            named_by: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_conflicting_header_tail_is_an_arrow_an_amber_mark_and_a_hash_a_gap_apart() {
+        // A chip name ending at x 100 on a row centred at y 50, unit 1: each part is a 9-unit
+        // square 3 units after the one before, so the arrow takes 103..112, the `!` 115..124
+        // and the `#` 127..136, all 45.5..54.5.
+        let named = HeaderScope {
+            named_by: vec![NodeId::Document],
+            ..scope(TableScope::Both, ScopeSource::Conflict)
+        };
+        let ink = Ink::new(Palette::DESIGN.ground);
+
+        let shapes = tail_shapes(&grid(), &Palette::DESIGN, 100.0, 50.0, &named, ink);
+
+        let square = |x0: f64| PixelRect {
+            x0,
+            y0: 45.5,
+            x1: x0 + 9.0,
+            y1: 54.5,
+        };
+        let p = PixelPoint::new;
+        // The arrow's head is 0.38 of its side; its stroke is inset by half its width.
+        let (head, inset) = (9.0 * 0.38, f64::from(ARROW_STROKE) / 2.0);
+        let line = Line::new(ARROW_STROKE, ink);
+        let poly = |points: &[PixelPoint]| Overlay::Polyline {
+            points: points.to_vec(),
+            line,
+        };
+        let corner = p(103.0 + inset, 45.5 + inset);
+        let (east, south) = (p(112.0 - inset, corner.y), p(corner.x, 54.5 - inset));
+        // Inter Bold at 9 sets an 11-pixel row; `JetBrains Mono` Bold at 10 a 13-pixel row of
+        // 6-unit cells.
+        let (bang, _) = measure("!", Font::new(Face::Bold, 9.0), 1.0);
+        let bang_at = p(119.5 - f64::from(bang) / 2.0, 44.5);
+        assert!(bang <= 9.0, "the `!` fits its square: {bang}");
+        assert_eq!(
+            shapes,
+            [
+                poly(&[corner, east]),
+                poly(&[
+                    p(east.x - head, east.y - head),
+                    east,
+                    p(east.x - head, east.y + head)
+                ]),
+                poly(&[corner, south]),
+                poly(&[
+                    p(south.x - head, south.y - head),
+                    south,
+                    p(south.x + head, south.y - head)
+                ]),
+                Overlay::Frame {
+                    rect: square(115.0),
+                    radius: 2.0,
+                    fill: Some(Ink::new(Palette::DESIGN.warn)),
+                    stroke: None,
+                },
+                Overlay::Text {
+                    rect: PixelRect {
+                        x0: 115.0,
+                        y0: 44.5,
+                        x1: 124.0,
+                        y1: 55.5,
+                    },
+                    origin: bang_at,
+                    text: "!".to_owned(),
+                    font: Font::new(Face::Bold, 9.0),
+                    ink: Ink::new(Palette::DESIGN.ground),
+                },
+                Overlay::Text {
+                    rect: PixelRect {
+                        x0: 127.0,
+                        y0: 43.5,
+                        x1: 136.0,
+                        y1: 56.5,
+                    },
+                    origin: p(128.5, 43.5),
+                    text: "#".to_owned(),
+                    font: Font::new(Face::MonoBold, 10.0),
+                    ink,
+                },
+            ]
+        );
+        // A row arrow points right across the middle, a column arrow down the middle.
+        assert_eq!(
+            arrow(&grid(), square(103.0), TableScope::Row, ink),
+            [
+                poly(&[p(103.0 + inset, 50.0), p(112.0 - inset, 50.0)]),
+                poly(&[
+                    p(112.0 - inset - head, 50.0 - head),
+                    p(112.0 - inset, 50.0),
+                    p(112.0 - inset - head, 50.0 + head)
+                ]),
+            ]
+        );
+        assert_eq!(
+            arrow(&grid(), square(103.0), TableScope::Column, ink),
+            [
+                poly(&[p(107.5, 45.5 + inset), p(107.5, 54.5 - inset)]),
+                poly(&[
+                    p(107.5 - head, 54.5 - inset - head),
+                    p(107.5, 54.5 - inset),
+                    p(107.5 + head, 54.5 - inset - head)
+                ]),
+            ]
+        );
+        // Smoke: an inferred scope that nothing names is the arrow alone, faded.
+        assert_eq!(
+            tail_shapes(
+                &grid(),
+                &Palette::DESIGN,
+                100.0,
+                50.0,
+                &scope(TableScope::Row, ScopeSource::Inferred),
+                ink
+            ),
+            arrow(&grid(), square(103.0), TableScope::Row, ink.fade(INFERRED_ARROW))
+        );
+    }
+
+    #[test]
+    fn a_declared_header_chip_is_filled_and_an_inferred_one_outlined_in_its_colour() {
+        // One unoutlined box at 100,100..200,120 with a `TH` chip left of it heading its row:
+        // the chip is the name, 8 of padding and the 12-unit tail wide, a 13-pixel row and 3
+        // of padding tall, 3 left of the box.
+        let header = |source| {
+            let mut m = mark(0, Rect::new(100.0, 100.0, 200.0, 120.0), Some("TH"));
+            m.outlined = false;
+            if let Some(chip) = m.chip.as_mut() {
+                chip.scope = Some(scope(TableScope::Row, source));
+            }
+            Scene {
+                marks: vec![m],
+                ..Scene::default()
+            }
+        };
+        let (w, _) = measure("TH", Font::new(Face::Bold, LABEL_SIZE), 1.0);
+        let size = (f64::from(w) + 20.0, 16.0);
+        let at = PixelRect::from_min_size(PixelPoint::new(100.0 - size.0 - 3.0, 100.0), size);
+        // The arrow starts 3 after the name, which starts 4 into the chip.
+        let arrow_box = PixelRect::from_min_size(
+            PixelPoint::new(at.x0 + 4.0 + f64::from(w) + 3.0, at.center().y - 4.5),
+            (9.0, 9.0),
+        );
+        let colour = Ink::new(role_rgba(RoleClass::Paragraph));
+        let ground = Ink::new(Palette::DESIGN.ground);
+        let expected = |body: (Option<Ink>, Line), ink: Ink, arrow_ink: Ink| {
+            let part = Anchor::Part(NodeId::Page(0));
+            let mut shapes = vec![
+                Annotation {
+                    shape: Overlay::Frame {
+                        rect: at,
+                        radius: CHIP_RADIUS,
+                        fill: body.0,
+                        stroke: Some(body.1),
+                    },
+                    anchor: part.clone(),
+                    scene: Some(0),
+                },
+                Annotation {
+                    shape: Overlay::Text {
+                        rect: at,
+                        origin: PixelPoint::new(at.x0 + 4.0, at.y0 + 1.5),
+                        text: "TH".to_owned(),
+                        font: Font::new(Face::Bold, LABEL_SIZE),
+                        ink,
+                    },
+                    anchor: Anchor::Chip(NodeId::Page(0)),
+                    scene: Some(0),
+                },
+            ];
+            shapes.extend(
+                arrow(&grid(), arrow_box, TableScope::Row, arrow_ink)
+                    .into_iter()
+                    .map(|shape| Annotation {
+                        shape,
+                        anchor: part.clone(),
+                        scene: Some(0),
+                    }),
+            );
+            shapes
+        };
+
+        let declared = layout(&grid(), &Palette::DESIGN, &[header(ScopeSource::Declared)], None);
+        let inferred = layout(&grid(), &Palette::DESIGN, &[header(ScopeSource::Inferred)], None);
+
+        assert_eq!(
+            declared,
+            expected(
+                (Some(colour), Line::new(1.0, ground).on(Edge::Outside)),
+                ground,
+                ground
+            )
+        );
+        // Smoke: the inferred one is the colour's outline, its name and arrow in the colour.
+        assert_eq!(
+            inferred,
+            expected(
+                (None, Line::new(1.0, colour).on(Edge::Inside)),
+                colour,
+                colour.fade(INFERRED_ARROW)
+            )
+        );
+    }
+
+    #[test]
+    fn a_container_chip_sits_above_the_right_end_of_its_box_a_unit_apart() {
+        // A box at 100,100..200,160 on a grid of 2 output units per annotation unit: its `Sect`
+        // chip is the name in Inter Bold 22, 16 of padding across and 6 down.
+        let big = Grid { unit: 2.0, ..grid() };
+        let at = |corner| {
+            let mut m = mark(0, Rect::new(100.0, 100.0, 200.0, 160.0), Some("Sect"));
+            if let Some(chip) = m.chip.as_mut() {
+                chip.corner = corner;
+            }
+            let scene = Scene {
+                marks: vec![m],
+                ..Scene::default()
+            };
+            rects_of(&layout(&big, &Palette::DESIGN, &[scene], None), |a| {
+                matches!(a, Anchor::Chip(_))
+            })
+        };
+        let (w, h) = measure("Sect", Font::new(Face::Bold, 22.0), 1.0);
+        let size = (f64::from(w) + 16.0, f64::from(h) + 6.0);
+        assert!(size.0 > size.1, "a wide chip: {size:?}");
+
+        assert_eq!(
+            at(Corner::TopRight),
+            [PixelRect::from_min_size(
+                PixelPoint::new(200.0 - size.0, 98.0 - size.1),
+                size
+            )]
+        );
+        // Smoke: at the top-left corner it sits left of the box, 6 output units off.
+        assert_eq!(
+            at(Corner::TopLeft),
+            [PixelRect::from_min_size(
+                PixelPoint::new(94.0 - size.0, 100.0),
+                size
+            )]
+        );
+    }
+
+    #[test]
+    fn the_path_runs_from_badge_to_badge_and_the_segment_into_a_detour_is_dashed() {
+        // Two lines 100 apart with no chips: each badge sits 9 + 2 right of its box, level with
+        // its middle, at 211,110 and 211,210.
+        let (a, b) = (
+            Rect::new(100.0, 100.0, 200.0, 120.0),
+            Rect::new(100.0, 200.0, 200.0, 220.0),
+        );
+        let segments = |dashed: bool| {
+            let scene = Scene {
+                marks: Vec::new(),
+                path: vec![
+                    step(0, a, false),
+                    Step {
+                        dashed,
+                        ..step(1, b, false)
+                    },
+                ],
+            };
+            layout(&grid(), &Palette::DESIGN, &[scene], None)
+                .into_iter()
+                .filter(|a| matches!(a.anchor, Anchor::Segment(_)))
+                .collect::<Vec<_>>()
+        };
+        let (from, to) = (PixelPoint::new(211.0, 110.0), PixelPoint::new(211.0, 210.0));
+        let line = Line::new(PATH_WIDTH, Ink::new(Palette::DESIGN.accent));
+
+        assert_eq!(
+            segments(true),
+            [Annotation {
+                shape: Overlay::Dashed {
+                    from,
+                    to,
+                    line,
+                    dash: 5.0,
+                    gap: 4.0,
+                },
+                anchor: Anchor::Segment(1),
+                scene: Some(0),
+            }]
+        );
+        // Smoke: the segment into a step read in order is a solid line.
+        assert_eq!(
+            segments(false),
+            [Annotation {
+                shape: Overlay::Polyline {
+                    points: vec![from, to],
+                    line,
+                },
+                anchor: Anchor::Segment(1),
+                scene: Some(0),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_note_sits_below_a_flat_segment_padded_round_its_text_and_inside_the_bounds() {
+        // `abc` in `JetBrains Mono` at 10 is three 6-unit cells on a 13-pixel row: with 14 and 8
+        // of padding the note is 32 x 21. Under the middle of a flat segment 100..300 at y 200,
+        // it sits half its height plus 5.5 below the line.
+        let p = PixelPoint::new;
+        let mut placed = Vec::new();
+
+        let shapes = note_shapes(
+            &grid(),
+            &Palette::DESIGN,
+            &mut placed,
+            (p(100.0, 200.0), p(300.0, 200.0)),
+            "abc",
+        );
+
+        let rect = PixelRect {
+            x0: 184.0,
+            y0: 205.5,
+            x1: 216.0,
+            y1: 226.5,
+        };
+        let warn = Ink::new(Palette::DESIGN.warn);
+        assert_eq!(
+            shapes,
+            [
+                Overlay::Frame {
+                    rect,
+                    radius: CHIP_RADIUS,
+                    fill: Some(Ink::new(Palette::DESIGN.ground).fade(0.92)),
+                    stroke: Some(Line::new(1.0, warn.fade(0.6)).on(Edge::Inside)),
+                },
+                Overlay::Text {
+                    rect,
+                    origin: p(191.0, 209.5),
+                    text: "abc".to_owned(),
+                    font: Font::new(Face::Mono, NOTE_SIZE),
+                    ink: warn,
+                },
+            ]
+        );
+        assert_eq!(placed, [rect]);
+        // Smoke: right of a segment going up the right edge, the note is pulled back inside.
+        note_shapes(
+            &grid(),
+            &Palette::DESIGN,
+            &mut placed,
+            (p(590.0, 300.0), p(590.0, 100.0)),
+            "abc",
+        );
+        assert_eq!(
+            placed[1],
+            PixelRect {
+                x0: 568.0,
+                y0: 189.5,
+                x1: 600.0,
+                y1: 210.5,
+            }
+        );
+    }
+
+    #[test]
+    fn a_legend_stacks_its_rows_inside_a_padded_block_and_its_extent_adds_a_margin() {
+        // Two rows: each a 10-unit swatch and a label in Inter Bold 11 (a 13-pixel row), 6
+        // apart; the block is padded by 8 and sits 8 into the bounds.
+        let legend = Legend {
+            rows: vec![
+                ([255, 0, 0, 255], "removed".to_owned()),
+                ([0, 200, 0, 255], "added".to_owned()),
+            ],
+        };
+        let font = Font::new(Face::Bold, LABEL_SIZE);
+        let (removed, _) = measure("removed", font, 1.0);
+        let (added, _) = measure("added", font, 1.0);
+        let text_w = f64::from(removed.max(added));
+
+        let out = overlays(&layout(&grid(), &Palette::DESIGN, &[], Some(&legend)));
+
+        let p = PixelPoint::new;
+        let swatch = |y0: f64, rgba| Overlay::Frame {
+            rect: PixelRect::from_min_size(p(16.0, y0), (10.0, 10.0)),
+            radius: 2.0,
+            fill: Some(Ink::new(rgba)),
+            stroke: None,
+        };
+        let label = |y0: f64, text: &str, w: f32| Overlay::Text {
+            rect: PixelRect::from_min_size(p(32.0, y0), (f64::from(w), 13.0)),
+            origin: p(32.0, y0),
+            text: text.to_owned(),
+            font,
+            ink: Ink::new(Palette::DESIGN.text),
+        };
+        assert_eq!(
+            out,
+            [
+                Overlay::Frame {
+                    rect: PixelRect::from_min_size(p(8.0, 8.0), (32.0 + text_w, 48.0)),
+                    radius: CHIP_RADIUS,
+                    fill: Some(Ink::new(Palette::DESIGN.ground).fade(0.92)),
+                    stroke: Some(Line::new(1.0, Ink::new(Palette::DESIGN.ground)).on(Edge::Outside)),
+                },
+                swatch(17.5, [255, 0, 0, 255]),
+                label(16.0, "removed", removed),
+                swatch(36.5, [0, 200, 0, 255]),
+                label(35.0, "added", added),
+            ]
+        );
+        assert_eq!(legend_extent(&grid(), &legend), (48.0 + text_w, 64.0));
+        // Smoke: a legend without rows takes no room and draws nothing.
+        assert_eq!(legend_extent(&grid(), &Legend::default()), (0.0, 0.0));
+        assert_eq!(
+            layout(&grid(), &Palette::DESIGN, &[], Some(&Legend::default())),
+            Vec::<Annotation>::new()
+        );
+    }
 }

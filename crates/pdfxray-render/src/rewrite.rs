@@ -358,6 +358,8 @@ const fn neutral_mode(mode: u8) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use pretty_assertions::assert_eq;
 
     use super::*;
@@ -369,5 +371,336 @@ mod tests {
         assert_eq!(neutral, [3, 3, 3, 3, 7, 7, 7, 7]);
         // Smoke: mode 3 (already invisible) maps to itself, as does clip-only 7.
         assert_eq!((neutral_mode(3), neutral_mode(7)), (3, 7));
+    }
+
+    /// A one-page file: the page (object 3) has `page` among its entries and `/Contents 4 0 R`
+    /// holding `content`; `objects` and `streams` (number, dictionary, data) are added as given.
+    fn file(page: &str, content: &str, objects: &[(u32, &str)], streams: &[(u32, &str, &str)]) -> Document {
+        use pdfxray_fixtures::{PdfVersion, PdfWriter, Trailer};
+
+        let mut w = PdfWriter::new(PdfVersion::V1_7);
+        w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        w.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        w.object(
+            3,
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] {page} /Contents 4 0 R >>"),
+        );
+        w.stream(4, "", content.as_bytes());
+        for (num, body) in objects {
+            w.object(*num, body);
+        }
+        for (num, dict, data) in streams {
+            w.stream(*num, dict, data.as_bytes());
+        }
+        w.finish_table(&Trailer::new(1)).unwrap();
+        Document::from_bytes("rewrite", w.into_output().unwrap().bytes).unwrap()
+    }
+
+    /// The last definition of object `num` in `bytes`.
+    fn object(bytes: &[u8], num: u32) -> Object {
+        let raw = RawDocument::parse(Arc::new(bytes.to_vec())).unwrap();
+        raw.object(ObjRef::new(num, 0)).unwrap().value.value
+    }
+
+    /// The entries of object `num` of `bytes` (a dictionary, or a stream's dictionary), as
+    /// written.
+    fn entries(bytes: &[u8], num: u32) -> Vec<(String, String)> {
+        let dict = match object(bytes, num) {
+            Object::Dict(dict) => dict,
+            Object::Stream(stream) => stream.dict,
+            other => panic!("object {num} is {other:?}"),
+        };
+        dict.entries
+            .iter()
+            .map(|(key, value)| (key.value.to_string(), value.value.to_string()))
+            .collect()
+    }
+
+    /// The decoded data of stream object `num` of `bytes`.
+    fn data(bytes: &[u8], num: u32) -> String {
+        let raw = RawDocument::parse(Arc::new(bytes.to_vec())).unwrap();
+        let Object::Stream(stream) = object(bytes, num) else {
+            panic!("object {num} is not a stream");
+        };
+        String::from_utf8(raw.decode_stream(&stream).unwrap().bytes).unwrap()
+    }
+
+    /// `(key, value)` entries, as [`entries`] gives them.
+    fn pairs(entries: &[(&str, &str)]) -> Vec<(String, String)> {
+        entries
+            .iter()
+            .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    /// Objects 5 and 8 are widgets, 6 and 7 squares; 9 is the array `[5 0 R 6 0 R]`.
+    const ANNOTATIONS: [(u32, &str); 5] = [
+        (5, "<< /Type /Annot /Subtype /Widget /Rect [20 20 80 80] >>"),
+        (6, "<< /Type /Annot /Subtype /Square /Rect [20 20 80 80] >>"),
+        (7, "<< /Type /Annot /Subtype /Square /Rect [20 20 80 80] >>"),
+        (8, "<< /Type /Annot /Subtype /Widget /Rect [20 20 80 80] >>"),
+        (9, "[5 0 R 6 0 R]"),
+    ];
+
+    #[test]
+    fn form_fields_move_after_the_other_annotations_only_when_one_comes_before_them() {
+        // Dictionaries 20 to 27 hold an `/Annots` each: a widget then a square; a square then
+        // a widget; two squares; two widgets; widget, square, widget, square; the array of 9 by
+        // reference; a missing object then a square; none.
+        let annots = [
+            "<< /Annots [5 0 R 6 0 R] >>",
+            "<< /Annots [6 0 R 5 0 R] >>",
+            "<< /Annots [6 0 R 7 0 R] >>",
+            "<< /Annots [5 0 R 8 0 R] >>",
+            "<< /Annots [5 0 R 6 0 R 8 0 R 7 0 R] >>",
+            "<< /Annots 9 0 R >>",
+            "<< /Annots [99 0 R 6 0 R] >>",
+            "<< >>",
+        ];
+        let objects: Vec<(u32, &str)> = ANNOTATIONS.into_iter().chain((20..).zip(annots)).collect();
+        let doc = file("", "", &objects, &[]);
+        let raw = RawDocument::parse(Arc::new(doc.bytes().to_vec())).unwrap();
+
+        let ordered: Vec<Option<String>> = (20..28)
+            .map(|num| {
+                let holder = raw.object(ObjRef::new(num, 0)).unwrap().value.value;
+                annots_widgets_last(&raw, holder.as_dict().unwrap())
+            })
+            .collect();
+
+        let some = |order: &str| Some(order.to_owned());
+        assert_eq!(
+            ordered,
+            [
+                some("[6 0 R 5 0 R]"),
+                None,
+                None,
+                None,
+                // Each group keeps its order.
+                some("[6 0 R 7 0 R 5 0 R 8 0 R]"),
+                some("[6 0 R 5 0 R]"),
+                // An annotation that cannot be read is not a form field.
+                None,
+                None,
+            ]
+        );
+        // Smoke: the original file is untouched by the reading.
+        assert_eq!(entries(doc.bytes(), 20), pairs(&[("/Annots", "[5 0 R 6 0 R]")]));
+    }
+
+    #[test]
+    fn the_page_copy_lists_annots_once_in_acrobat_s_order_and_the_content_filter_keeps_the_file_s() {
+        // A page whose `/Annots` lists a widget (5) before a square (6). Objects 1 to 9 are
+        // taken, so the copy's new content stream is object 10.
+        let doc = file("/Annots [5 0 R 6 0 R]", "", &ANNOTATIONS, &[]);
+
+        let acrobat = page_copy(&doc, 0, &ContentFilter::All, true).unwrap();
+        let filtered = filtered_pdf(&doc, 0, &ContentFilter::All).unwrap();
+
+        let page = |annots: &'static str| {
+            pairs(&[
+                ("/Type", "/Page"),
+                ("/Parent", "2 0 R"),
+                ("/MediaBox", "[0 0 100 100]"),
+                ("/Annots", annots),
+                ("/Contents", "10 0 R"),
+            ])
+        };
+        assert_eq!(entries(&acrobat, 3), page("[6 0 R 5 0 R]"));
+        assert_eq!(entries(&filtered, 3), page("[5 0 R 6 0 R]"));
+        // Smoke: in order already, Acrobat's copy keeps `/Annots` as it is written.
+        let in_order = file(
+            "/Annots 9 0 R",
+            "",
+            &[(5, ANNOTATIONS[1].1), (6, ANNOTATIONS[0].1), (9, "[5 0 R 6 0 R]")],
+            &[],
+        );
+        let kept = page_copy(&in_order, 0, &ContentFilter::All, true).unwrap();
+        assert_eq!(
+            entries(&kept, 3),
+            pairs(&[
+                ("/Type", "/Page"),
+                ("/Parent", "2 0 R"),
+                ("/MediaBox", "[0 0 100 100]"),
+                ("/Annots", "9 0 R"),
+                ("/Contents", "10 0 R"),
+            ])
+        );
+    }
+
+    /// A black 2 × 2 image as `/Im1` (object 5), and the stream that draws it.
+    const IMAGE: (u32, &str, &str) = (
+        5,
+        "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8",
+        "\0\0\0\0",
+    );
+
+    #[test]
+    fn an_operator_at_the_very_start_of_a_stream_is_rewritten() {
+        // The page's content is `/Im1 Do` from byte 0: operator 0. The copy's content is
+        // object 6.
+        let doc = file(
+            "/Resources << /XObject << /Im1 5 0 R >> >>",
+            "/Im1 Do",
+            &[],
+            &[IMAGE],
+        );
+
+        let hidden = filtered_pdf(&doc, 0, &ContentFilter::Hide(BTreeSet::from([0]))).unwrap();
+
+        assert_eq!(data(&hidden, 6), " ");
+        // Smoke: isolated, it stays.
+        let kept = filtered_pdf(&doc, 0, &ContentFilter::Only(BTreeSet::from([0]))).unwrap();
+        assert_eq!(data(&kept, 6), "/Im1 Do");
+    }
+
+    #[test]
+    fn an_operator_whose_span_overlaps_the_last_rewrite_or_runs_past_the_stream_is_left_alone() {
+        // `/Im1 Do` (7 bytes) with its `Do` hidden; copies of that operator claim bytes 3 .. 7,
+        // inside the one just rewritten, and 0 .. 100, past the end.
+        let doc = file(
+            "/Resources << /XObject << /Im1 5 0 R >> >>",
+            "/Im1 Do",
+            &[],
+            &[IMAGE],
+        );
+        let raw = RawDocument::parse(Arc::new(doc.bytes().to_vec())).unwrap();
+        let cap = doc.captured(0).unwrap();
+        let shown = &cap.ops[0];
+        let filter = ContentFilter::Hide(BTreeSet::from([shown.ix]));
+        let mut rewriter = Rewriter {
+            raw: &raw,
+            cap,
+            filter: &filter,
+            update: Update::new(&raw),
+        };
+        let overlapping = OpRecord {
+            span: Some((3, 7)),
+            ..shown.clone()
+        };
+        let past_end = OpRecord {
+            span: Some((0, 100)),
+            ..shown.clone()
+        };
+
+        let after_overlap = rewriter.rewrite_stream(b"/Im1 Do", vec![shown, &overlapping], &Dict::default());
+        let past = rewriter.rewrite_stream(b"/Im1 Do", vec![&past_end], &Dict::default());
+
+        assert_eq!(after_overlap.bytes, b" ");
+        assert_eq!(past.bytes, b"/Im1 Do");
+        // Smoke: the operator alone, where it is, is rewritten.
+        let alone = rewriter.rewrite_stream(b"/Im1 Do", vec![shown], &Dict::default());
+        assert_eq!(alone.bytes, b" ");
+    }
+
+    #[test]
+    fn a_rewritten_form_names_its_filtered_copies_in_one_resources_that_keeps_the_rest() {
+        // The page draws form 5, which draws form 6, which fills a square. Objects 1 to 7 are
+        // taken: hiding the fill copies form 6 (object 8), then form 5 (object 9) to draw that
+        // copy, then the page's content (object 10) to draw the copy of 5. Each copy that draws
+        // another has its `/Resources` once: its own entries, its forms and the new copy.
+        let page = "/Resources << /Font << /F1 7 0 R >> /XObject << /Fm1 5 0 R >> >>";
+        let outer = "/Type /XObject /Subtype /Form /BBox [0 0 100 100] \
+                     /Resources << /ProcSet [/PDF] /XObject << /Fm2 6 0 R >> >>";
+        let inner = "/Type /XObject /Subtype /Form /BBox [0 0 100 100]";
+        let font = (7, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+        let streams = [(5, outer, "/Fm2 Do"), (6, inner, "0 g 10 10 80 80 re f")];
+        let doc = file(page, "/Fm1 Do", &[font], &streams);
+
+        let fill = doc
+            .captured(0)
+            .unwrap()
+            .ops
+            .iter()
+            .find(|o| o.operator == "f")
+            .unwrap()
+            .ix;
+
+        let out = filtered_pdf(&doc, 0, &ContentFilter::Hide(BTreeSet::from([fill]))).unwrap();
+
+        assert_eq!(
+            entries(&out, 3),
+            pairs(&[
+                ("/Type", "/Page"),
+                ("/Parent", "2 0 R"),
+                ("/MediaBox", "[0 0 100 100]"),
+                (
+                    "/Resources",
+                    "<< /Font << /F1 7 0 R >> /XObject << /Fm1 5 0 R /PdfxrayForm0 9 0 R >> >>"
+                ),
+                ("/Contents", "10 0 R"),
+            ])
+        );
+        assert_eq!(
+            entries(&out, 9),
+            pairs(&[
+                ("/Type", "/XObject"),
+                ("/Subtype", "/Form"),
+                ("/BBox", "[0 0 100 100]"),
+                (
+                    "/Resources",
+                    "<< /ProcSet [/PDF] /XObject << /Fm2 6 0 R /PdfxrayForm1 8 0 R >> >>"
+                ),
+                ("/Length", "16"),
+            ])
+        );
+        assert_eq!(
+            [data(&out, 10), data(&out, 9), data(&out, 8)],
+            ["/PdfxrayForm0 Do", "/PdfxrayForm1 Do", "0 g 10 10 80 80 re n"]
+        );
+        // Smoke: the innermost copy draws no form, so it gets no `/Resources`.
+        assert_eq!(
+            entries(&out, 8),
+            pairs(&[
+                ("/Type", "/XObject"),
+                ("/Subtype", "/Form"),
+                ("/BBox", "[0 0 100 100]"),
+                ("/Length", "20"),
+            ])
+        );
+    }
+    /// A page that draws a black 2 × 2 image over 10 .. 90 × 10 .. 90, its `/Contents` split
+    /// into `first` and `second` (objects 4 and 5).
+    fn split_page(first: &str, second: &str) -> Document {
+        use pdfxray_fixtures::{PdfVersion, PdfWriter, Trailer};
+
+        let mut w = PdfWriter::new(PdfVersion::V1_7);
+        w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        w.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        w.object(
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents [4 0 R 5 0 R] \
+             /Resources << /XObject << /Im1 6 0 R >> >> >>",
+        );
+        w.stream(4, "", first.as_bytes());
+        w.stream(5, "", second.as_bytes());
+        w.stream(6, IMAGE.1, IMAGE.2.as_bytes());
+        w.finish_table(&Trailer::new(1)).unwrap();
+        Document::from_bytes("split", w.into_output().unwrap().bytes).unwrap()
+    }
+
+    #[test]
+    #[ignore = "bug: an operator whose operands end one `/Contents` stream and whose operator \
+                starts the next gets an empty span in the first, so hiding it changes nothing"]
+    fn hiding_an_operator_split_across_two_content_streams_hides_it() {
+        // `/Im1` ends the first stream and `Do` starts the second: ISO 32000-2 (7.8.2) splits a
+        // page's content only between tokens, so this is one instruction, operator 2.
+        let doc = split_page("q 80 0 0 80 10 10 cm /Im1", "Do Q");
+        let blank = split_page("q 80 0 0 80 10 10 cm", "Q");
+        let draw = |doc: &Document, content| {
+            let spec = crate::RenderSpec {
+                content,
+                ..crate::RenderSpec::new(1.0)
+            };
+            crate::render_page(doc, 0, &spec).unwrap()
+        };
+
+        let hidden = draw(&doc, ContentFilter::Hide(BTreeSet::from([2])));
+
+        assert_eq!(hidden.rgba, draw(&blank, ContentFilter::All).rgba);
+        // Smoke: shown, the image covers the middle of the page.
+        let shown = draw(&doc, ContentFilter::All);
+        let middle = usize::try_from((50 * shown.width + 50) * 4).unwrap();
+        assert_eq!(shown.rgba[middle..middle + 4], [0, 0, 0, 255]);
     }
 }

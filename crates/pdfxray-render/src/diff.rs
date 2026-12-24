@@ -262,6 +262,25 @@ mod tests {
     }
 
     #[test]
+    fn bytes_past_the_last_row_are_not_a_row() {
+        // `a` is 1 x 2 white; `b` is 1 x 1 white with a second white pixel left in its buffer.
+        let a = page(1, 2, WHITE);
+        let mut b = page(1, 1, WHITE);
+        b.rgba.extend_from_slice(&WHITE);
+
+        let d = diff(&a, &b, 0);
+
+        // The second row exists only in `a`, so it differs, painted red.
+        assert_eq!(
+            (d.differing_pixels, d.max_channel_delta, d.image.clone()),
+            (1, 255, [WHITE, [255, 0, 0, 255]].concat())
+        );
+        // Smoke: with the height that holds the bytes, the pages match.
+        b.height = 2;
+        assert_eq!(diff(&a, &b, 0).differing_pixels, 0);
+    }
+
+    #[test]
     fn empty_pages_diff_to_nothing() {
         let a = page(0, 0, WHITE);
 

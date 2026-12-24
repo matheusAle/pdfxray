@@ -305,15 +305,22 @@ fn rasterise_cached<'a>(
     // A viewer that multisamples opaque shapes (Acrobat's GPU path) is drawn that many times
     // larger, its opaque shapes aliased, and averaged down; when that would be too large a
     // bitmap, it is drawn as the GDI path draws.
-    let samples = spec
+    let wanted = spec
         .viewer
         .map_or(1, |viewer| viewer.samples(spec.acrobat))
         .max(1);
-    let samples = if width.saturating_mul(samples) <= MAX_SIDE && height.saturating_mul(samples) <= MAX_SIDE {
-        samples
-    } else {
-        1
-    };
+    let (samples, acrobat) =
+        if width.saturating_mul(wanted) <= MAX_SIDE && height.saturating_mul(wanted) <= MAX_SIDE {
+            (wanted, spec.acrobat)
+        } else {
+            (
+                1,
+                AcrobatPrefs {
+                    gpu: false,
+                    ..spec.acrobat
+                },
+            )
+        };
     // Both sides are at most `MAX_SIDE`, which fits `u16`.
     let side = |v: u32| u16::try_from(v).map_err(|_| RenderError::BadSize { width, height });
     let mut ctx = RenderContext::new(side(width * samples)?, side(height * samples)?);
@@ -321,7 +328,7 @@ fn rasterise_cached<'a>(
     let forward = Affine::scale(k) * Affine::new(page_to_pixel.coeffs());
     match spec.viewer {
         Some(viewer) => {
-            let rules = viewer.rules(spec.acrobat);
+            let rules = viewer.rules(acrobat);
             let supersampled = emulate::Supersampled {
                 inner: &rules,
                 factor: k,

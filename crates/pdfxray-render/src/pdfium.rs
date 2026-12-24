@@ -485,6 +485,41 @@ mod tests {
     }
 
     #[test]
+    fn a_version_part_that_is_not_a_number_sorts_as_zero() {
+        // `158.x.0.0` reads as 158.0.0.0, below `158.0.5.0`.
+        let tmp = Scratch::new();
+        tmp.install("ws/target/pdfium/158.x.0.0", None);
+        let numeric = tmp.install("ws/target/pdfium/158.0.5.0", None);
+        let s = search(&tmp.0.join("ws"), None, None);
+
+        assert_eq!(version_key(OsStr::new("158.beta.8125.x")), [158, 0, 8125, 0]);
+        assert_eq!(s.find(None).unwrap(), numeric);
+        // Smoke: a numeric name reads as written.
+        assert_eq!(version_key(OsStr::new("1.2.3.4")), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn the_same_library_is_recognised_by_any_path_to_it() {
+        // Two installs; the first reached directly and through `lib/../lib`.
+        let tmp = Scratch::new();
+        let library = tmp.install("a", None);
+        let other = tmp.install("b", None);
+        let roundabout = tmp.0.join("a/lib/../lib").join(library_name());
+
+        assert_eq!(
+            [
+                same_file(&library, &library),
+                same_file(&library, &roundabout),
+                same_file(&library, &other)
+            ],
+            [true, true, false]
+        );
+        // Smoke: paths that do not exist compare as written.
+        let (x, y) = (tmp.0.join("missing/x"), tmp.0.join("missing/y"));
+        assert_eq!([same_file(&x, &x), same_file(&x, &y)], [true, false]);
+    }
+
+    #[test]
     fn a_version_directory_without_the_library_is_skipped() {
         let tmp = Scratch::new();
         fs::create_dir_all(tmp.0.join("ws/target/pdfium/200.0.0.0/lib")).unwrap();

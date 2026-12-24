@@ -851,7 +851,7 @@ fn is_polyline(path: &BezPath) -> bool {
 }
 
 /// The rectangle `path` is, if it is one closed subpath of straight segments on two x and two
-/// y values: four corners closed with `h`, or five whose last is back on the first. `PDFium`
+/// y values: four different corners closed with `h`, or five whose last is back on the first. `PDFium`
 /// draws a rectangle left open after its fourth corner as any other shape.
 fn axis_rect(path: &BezPath) -> Option<Rect> {
     let elements = path.elements();
@@ -876,11 +876,14 @@ fn axis_rect(path: &BezPath) -> Option<Rect> {
     let corners = points
         .iter()
         .all(|p| on_edge(p.x, bounds.x0, bounds.x1) && on_edge(p.y, bounds.y0, bounds.y1));
-    // Four corners, the first possibly repeated to close it; every side along an axis.
+    // Four different corners, the first possibly repeated to close it; every side along an
+    // axis. A path back on a corner it already visited encloses nothing.
+    let distinct =
+        (1..points.len().min(4)).all(|i| points[..i].iter().all(|q| points[i].distance(*q) >= 1e-9));
     let sides = points
         .windows(2)
         .all(|w| (w[0].x - w[1].x).abs() < 1e-9 || (w[0].y - w[1].y).abs() < 1e-9);
-    (corners && sides && (4..=5).contains(&points.len()) && bounds.area() > 0.0).then_some(bounds)
+    (corners && distinct && sides && (4..=5).contains(&points.len()) && bounds.area() > 0.0).then_some(bounds)
 }
 
 /// `transform` (an image's `width` × `height` sample grid to device space) with each axis's
@@ -954,6 +957,9 @@ mod tests {
         assert_eq!(snap(10.00005), 10.0);
         assert_eq!(snap(9.99995), 10.0);
         assert_eq!(snap(10.0002), 10.0002);
+        // Exactly a ten-thousandth off is not within it (0.0001 is the tolerance itself).
+        assert_eq!(snap(ADOBE_SNAP_TOLERANCE), ADOBE_SNAP_TOLERANCE);
+        assert_eq!(snap(-ADOBE_SNAP_TOLERANCE), -ADOBE_SNAP_TOLERANCE);
         // Smoke: half a pixel stays.
         assert_eq!(snap(10.5), 10.5);
     }
@@ -1125,6 +1131,8 @@ mod tests {
         assert_eq!(match_float_range(10.8, 2.2), (10.0, 3.0));
         // 10.9 .. 14.8: 4 px; from 11 it ends at 15 (0.1 + 0.2), from 10 at 14 (0.9 + 0.8).
         assert_eq!(match_float_range(10.9, 3.9), (11.0, 4.0));
+        // 10.5 .. 12.5: 2 px; from 10 or from 11 both ends move 0.5, a tie, so the floor.
+        assert_eq!(match_float_range(10.5, 2.0), (10.0, 2.0));
         // Smoke: a range already on whole pixels stays.
         assert_eq!(match_float_range(4.0, 3.0), (4.0, 3.0));
     }
@@ -1376,5 +1384,340 @@ mod tests {
         assert_eq!(Viewer::Acrobat.rules(prefs).fill_overlap(), ADOBE_PIXEL_OVERLAP);
         assert_eq!(Viewer::Chrome.rules(prefs).fill_overlap(), 0.0);
         assert_eq!(Viewer::Acrobat.rules(prefs).thin_fill_alpha(), None);
+    }
+
+    #[test]
+    fn only_acrobat_on_the_gpu_draws_more_than_one_sample_a_pixel() {
+        let gpu = AcrobatPrefs::default();
+        let gdi = AcrobatPrefs {
+            gpu: false,
+            ..AcrobatPrefs::default()
+        };
+
+        let samples = Viewer::ALL.map(|v| (v.name(), v.samples(gpu), v.samples(gdi)));
+
+        assert_eq!(
+            samples,
+            [("Chrome", 1, 1), ("Edge", 1, 1), ("Acrobat", GPU_SAMPLES, 1)]
+        );
+        // Smoke: the same viewers alias opaque paths, the ones drawn on samples.
+        let aliased = Viewer::ALL.map(|v| {
+            (
+                v.rules(gpu).alias_opaque_paths(),
+                v.rules(gdi).alias_opaque_paths(),
+            )
+        });
+        assert_eq!(aliased, [(false, false), (false, false), (true, false)]);
+    }
+
+    /// Whether Acrobat finds a form field out of place on a page whose `/Annots` is `annots`
+    /// (the page has none when `None`). Objects 5 and 8 are widgets, 6 and 7 squares.
+    fn out_of_place(annots: Option<&str>) -> bool {
+        use std::sync::Arc;
+
+        use pdfxray_fixtures::{PdfVersion, PdfWriter, Trailer};
+
+        let mut w = PdfWriter::new(PdfVersion::V1_7);
+        w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        w.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        let annots = annots.map_or(String::new(), |a| format!(" /Annots {a}"));
+        w.object(
+            3,
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R{annots} >>"),
+        );
+        w.stream(4, "", b"");
+        for (num, subtype) in [(5, "Widget"), (6, "Square"), (7, "Square"), (8, "Widget")] {
+            w.object(
+                num,
+                format!("<< /Type /Annot /Subtype /{subtype} /Rect [20 20 80 80] >>"),
+            );
+        }
+        w.finish_table(&Trailer::new(1)).unwrap();
+        let pdf = hayro::hayro_syntax::Pdf::new(Arc::new(w.into_output().unwrap().bytes)).unwrap();
+        widgets_out_of_place(&pdf.pages()[0])
+    }
+
+    #[test]
+    fn acrobat_reorders_annotations_only_when_a_form_field_comes_before_another_annotation() {
+        // A widget then a square; a square then a widget; two squares; two widgets.
+        let orders = ["[5 0 R 6 0 R]", "[6 0 R 5 0 R]", "[6 0 R 7 0 R]", "[5 0 R 8 0 R]"];
+
+        let out = orders.map(|annots| out_of_place(Some(annots)));
+
+        assert_eq!(out, [true, false, false, false]);
+        // Smoke: a page without annotations, or with an empty list, has nothing to reorder.
+        assert_eq!([out_of_place(None), out_of_place(Some("[]"))], [false, false]);
+    }
+
+    #[test]
+    fn supersampled_rules_reach_as_far_past_a_fill_in_samples_as_the_viewer_does_in_pixels() {
+        // Acrobat on 3 × 3 samples a pixel: its 0.01 px overlap is 0.03 samples.
+        let acrobat = AdobeRules::new(AcrobatPrefs::default());
+        let on_samples = Supersampled {
+            inner: &acrobat,
+            factor: 3.0,
+        };
+
+        let overlap = on_samples.fill_overlap();
+
+        assert!((overlap - 0.03).abs() < 1e-12, "{overlap}");
+        // Smoke: PDFium's fills reach no further on samples than on pixels.
+        let pdfium = PdfiumRules::new();
+        let pdfium_on_samples = Supersampled {
+            inner: &pdfium,
+            factor: 3.0,
+        };
+        assert_eq!(pdfium_on_samples.fill_overlap(), 0.0);
+    }
+
+    #[test]
+    fn a_hairline_on_a_pixel_boundary_covers_the_pixel_after_it() {
+        // Width 0 on boundary 5: both edges close up on 5, so the line takes pixel 5.
+        assert_eq!(adjusted_edges(5.0, 0.0), (5.0, 6.0));
+        // Width 0 inside pixel 4: that pixel.
+        assert_eq!(adjusted_edges(4.7, 0.0), (4.0, 5.0));
+        // Smoke: a 2 px stroke centred on boundary 5 keeps its edges on 4 and 6.
+        assert_eq!(adjusted_edges(5.0, 2.0), (4.0, 6.0));
+    }
+
+    /// For each point of the polyline through `points` (closed with `h` when `close` is set):
+    /// whether a vertical segment runs through it, and whether a horizontal one does.
+    fn marks(points: &[(f64, f64)], close: bool) -> (Vec<bool>, Vec<bool>) {
+        axis_coordinates(&polyline(points, close))
+    }
+
+    #[test]
+    fn a_segment_runs_along_an_axis_only_within_a_billionth_of_a_pixel() {
+        // A horizontal line, a vertical one, a diagonal and a dot that goes nowhere.
+        assert_eq!(
+            marks(&[(10.2, 4.7), (30.9, 4.7)], false),
+            (vec![false, false], vec![true, true])
+        );
+        assert_eq!(
+            marks(&[(4.7, 10.2), (4.7, 30.9)], false),
+            (vec![true, true], vec![false, false])
+        );
+        assert_eq!(
+            marks(&[(10.2, 4.7), (30.9, 20.3)], false),
+            (vec![false, false], vec![false, false])
+        );
+        assert_eq!(
+            marks(&[(10.2, 4.7), (10.2, 4.7)], false),
+            (vec![false, false], vec![false, false])
+        );
+        // A billionth across is off the axis: neither vertical nor horizontal.
+        assert_eq!(
+            marks(&[(0.0, 0.0), (1e-9, 10.0)], false),
+            (vec![false, false], vec![false, false])
+        );
+        assert_eq!(
+            marks(&[(0.0, 0.0), (10.0, 1e-9)], false),
+            (vec![false, false], vec![false, false])
+        );
+        // A billionth along it is a segment on the axis.
+        assert_eq!(
+            marks(&[(5.0, 0.0), (5.0, 1e-9)], false),
+            (vec![true, true], vec![false, false])
+        );
+        assert_eq!(
+            marks(&[(0.0, 5.0), (1e-9, 5.0)], false),
+            (vec![false, false], vec![true, true])
+        );
+        // Smoke: `h` marks the side back to the start, here a right triangle's vertical leg.
+        assert_eq!(
+            marks(&[(0.0, 0.0), (10.0, 10.0), (0.0, 10.0)], true),
+            (vec![true, false, true], vec![false, true, true])
+        );
+    }
+
+    #[test]
+    fn stroke_adjustment_moves_each_corner_of_a_polyline_on_the_axes_its_segments_run_along() {
+        // A 0.6 px stroke right along y 4.7 from x 10.2, then down x 30.9 to y 20.3. Column
+        // 30.9 straddles pixels 30 and 31, so the stroke is 2 px wide: x 30.9 moves to 31, the
+        // middle of 30 .. 32, and y 4.7 to 5, the middle of 4 .. 6. The ends along the
+        // segments, x 10.2 and y 20.3, keep their place.
+        let mut path = polyline(&[(10.2, 4.7), (30.9, 4.7), (30.9, 20.3)], false);
+        let mut stroke = device_stroke(0.6, 1.5);
+
+        adjust_only().stroke(&mut path, &mut stroke);
+
+        assert_eq!(path, polyline(&[(10.2, 5.0), (31.0, 5.0), (31.0, 20.3)], false));
+        assert_eq!(stroke.width, 2.0);
+        // Smoke: either segment alone is 1 px, centred in the pixel it falls in.
+        let mut across = horizontal(4.7);
+        let mut across_stroke = device_stroke(0.6, 1.5);
+        adjust_only().stroke(&mut across, &mut across_stroke);
+        assert_eq!(
+            (across, across_stroke.width),
+            (polyline(&[(10.2, 4.5), (30.9, 4.5)], false), 1.0)
+        );
+        let mut down = polyline(&[(4.7, 10.2), (4.7, 30.9)], false);
+        let mut down_stroke = device_stroke(0.6, 1.5);
+        adjust_only().stroke(&mut down, &mut down_stroke);
+        assert_eq!(
+            (down, down_stroke.width),
+            (polyline(&[(4.5, 10.2), (4.5, 30.9)], false), 1.0)
+        );
+    }
+
+    #[test]
+    fn pdfium_keeps_a_dash_cycle_of_a_tenth_of_a_pixel_and_a_dash_of_a_millionth() {
+        // A cycle of exactly 0.1 px (0.05 on, 0.05 off), and a dash of exactly a millionth.
+        let mut tenth = DeviceStroke {
+            dashes: vec![0.05, 0.05],
+            dash_offset: 0.02,
+            ..device_stroke(1.0, 1.0)
+        };
+        let mut millionth = DeviceStroke {
+            dashes: vec![1e-6, 3.0],
+            ..device_stroke(1.0, 1.0)
+        };
+
+        collapse_dashes(&mut tenth);
+        collapse_dashes(&mut millionth);
+
+        assert_eq!((tenth.dashes, tenth.dash_offset), (vec![0.05, 0.05], 0.02));
+        assert_eq!(millionth.dashes, [1e-6, 3.0]);
+        // Smoke: a hair under either, the cycle is solid and the dash becomes 0.1 px.
+        let mut shorter = DeviceStroke {
+            dashes: vec![0.05, 0.049_999],
+            dash_offset: 0.02,
+            ..device_stroke(1.0, 1.0)
+        };
+        let mut thinner = DeviceStroke {
+            dashes: vec![0.9e-6, 3.0],
+            ..device_stroke(1.0, 1.0)
+        };
+        collapse_dashes(&mut shorter);
+        collapse_dashes(&mut thinner);
+        assert_eq!((shorter.dashes, shorter.dash_offset), (vec![], 0.0));
+        assert_eq!(thinner.dashes, [0.1, 3.0]);
+    }
+
+    #[test]
+    fn pdfium_takes_a_path_for_a_rectangle_only_when_its_corners_and_sides_are_on_its_bounds() {
+        // Closed paths over 0 .. 10 × 0 .. 10 unless said: a bowtie through the four corners;
+        // two bowties a billionth tall and a billionth wide; a triangle with a point midway up
+        // its side; four corners whose last is a billionth right of the left edge, and four whose
+        // last is a billionth left of the right edge (over -10 .. 0); a flat rectangle without
+        // height.
+        let closed: [&[(f64, f64)]; 7] = [
+            &[(0.0, 0.0), (10.0, 10.0), (10.0, 0.0), (0.0, 10.0)],
+            &[(0.0, 0.0), (10.0, 1e-9), (10.0, 0.0), (0.0, 1e-9)],
+            &[(0.0, 0.0), (1e-9, 10.0), (0.0, 10.0), (1e-9, 0.0)],
+            &[(0.0, 0.0), (10.0, 0.0), (10.0, 5.0), (10.0, 10.0)],
+            &[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (1e-9, 10.0)],
+            &[(0.0, 0.0), (-10.0, 0.0), (-10.0, 10.0), (-1e-9, 10.0)],
+            &[(0.0, 0.0), (10.0, 0.0), (10.0, 0.0), (0.0, 0.0)],
+        ];
+        // Five points, left open, the last 6e-10 right of and 8e-10 above the first: exactly a
+        // billionth from it, so it is not back at the start.
+        let short = polyline(
+            &[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (6e-10, 8e-10)],
+            false,
+        );
+
+        let rects = closed.map(|points| axis_rect(&polyline(points, true)));
+
+        assert_eq!(rects, [None; 7]);
+        assert_eq!(axis_rect(&short), None);
+        // Smoke: a rectangle a billionth tall is one, and so are five points back on the first.
+        let thin = polyline(&[(0.0, 0.0), (10.0, 0.0), (10.0, 1e-9), (0.0, 1e-9)], true);
+        assert_eq!(axis_rect(&thin), Some(Rect::new(0.0, 0.0, 10.0, 1e-9)));
+        let back = polyline(
+            &[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0), (0.0, 0.0)],
+            false,
+        );
+        assert_eq!(axis_rect(&back), Some(Rect::new(0.0, 0.0, 10.0, 10.0)));
+    }
+
+    #[test]
+    fn a_path_back_on_a_corner_it_already_visited_is_not_a_rectangle() {
+        // `10 10 m 90 10 l 10 10 l 10 90 l h`: every point is a corner of the 80 x 80 bounds and
+        // every side lies along an axis, but it goes out and back twice and encloses nothing.
+        // PDFium leaves it unpainted, so the rectangle rule must not cover it.
+        let back_and_forth = polyline(&[(10.0, 10.0), (90.0, 10.0), (10.0, 10.0), (10.0, 90.0)], true);
+
+        // Five points back on the first, but over a corner already visited: (90, 10) twice.
+        let five = polyline(
+            &[
+                (10.0, 10.0),
+                (90.0, 10.0),
+                (90.0, 90.0),
+                (90.0, 10.0),
+                (10.0, 10.0),
+            ],
+            false,
+        );
+
+        assert_eq!([axis_rect(&back_and_forth), axis_rect(&five)], [None, None]);
+        // Smoke: the same corners taken round the rectangle are one.
+        let round = polyline(&[(10.0, 10.0), (90.0, 10.0), (90.0, 90.0), (10.0, 90.0)], true);
+        assert_eq!(axis_rect(&round), Some(Rect::new(10.0, 10.0, 90.0, 90.0)));
+    }
+
+    #[test]
+    fn pdfium_keeps_the_transform_of_an_image_without_samples_or_off_the_axes() {
+        // A 4 × 2 image drawn 10.5 × 5.25 px from (3.3, 20.6), upside down.
+        let drawn = Affine::new([2.625, 0.0, 0.0, -2.625, 3.3, 25.85]);
+        // The same, sheared across; and turned a quarter, then sheared down.
+        let sheared = Affine::new([2.625, 0.0, 0.5, -2.625, 3.3, 25.85]);
+        let turned_sheared = Affine::new([0.0, 2.625, 2.625, 0.5, 3.3, 20.6]);
+        let pdfium = PdfiumRules::new();
+
+        let kept = [
+            pdfium.image(drawn, 0, 2),
+            pdfium.image(drawn, 4, 0),
+            pdfium.image(sheared, 4, 2),
+            pdfium.image(turned_sheared, 4, 2),
+        ];
+
+        assert_eq!(kept, [drawn, drawn, sheared, turned_sheared]);
+        // Smoke: with its samples and on the axes, it is placed on whole pixels.
+        assert_eq!(
+            pdfium.image(drawn, 4, 2),
+            Affine::new([2.75, 0.0, 0.0, -3.0, 3.0, 26.0])
+        );
+    }
+
+    #[test]
+    fn pdfium_takes_an_image_for_axis_aligned_within_a_billionth_of_its_scale() {
+        // A 1 × 1 image a pixel across at (3.3, 20.4), its other terms exactly a billionth:
+        // upright (ky, then kx) and turned a quarter (sx, then sy).
+        let pdfium = PdfiumRules::new();
+        let upright = [
+            Affine::new([1.0, 1e-9, 0.0, -1.0, 3.3, 21.4]),
+            Affine::new([1.0, 0.0, 1e-9, -1.0, 3.3, 21.4]),
+        ];
+        let turned = [
+            Affine::new([1e-9, 1.0, 1.0, 0.0, 3.3, 20.6]),
+            Affine::new([0.0, 1.0, 1.0, 1e-9, 3.3, 20.6]),
+        ];
+        // 1000 px across: 5e-7 is within a billionth of that scale.
+        let large = Affine::new([1000.0, 0.0, 5e-7, -1000.0, 3.3, 1025.85]);
+
+        // Placed on whole pixels, the billionth dropped.
+        assert_eq!(
+            upright.map(|t| pdfium.image(t, 1, 1)),
+            [Affine::new([1.0, 0.0, 0.0, -1.0, 3.0, 21.0]); 2]
+        );
+        assert_eq!(
+            turned.map(|t| pdfium.image(t, 1, 1)),
+            [Affine::new([0.0, 1.0, 1.0, 0.0, 3.0, 21.0]); 2]
+        );
+        assert_eq!(
+            pdfium.image(large, 1, 1),
+            Affine::new([1000.0, 0.0, 0.0, -1000.0, 3.0, 1026.0])
+        );
+        // A 4 × 2 image turned a quarter, 5.25 px across and 10.5 down from (3.3, 20.6):
+        // 6 px from 3 and 11 px from 20.
+        let quarter = Affine::new([0.0, 2.625, 2.625, 0.0, 3.3, 20.6]);
+        assert_eq!(
+            pdfium.image(quarter, 4, 2),
+            Affine::new([0.0, 2.75, 3.0, 0.0, 3.0, 20.0])
+        );
+        // Smoke: 2e-6 off at that scale is past the tolerance; the image keeps its transform.
+        let skewed = Affine::new([1000.0, 0.0, 2e-6, -1000.0, 3.3, 1025.85]);
+        assert_eq!(pdfium.image(skewed, 1, 1), skewed);
     }
 }

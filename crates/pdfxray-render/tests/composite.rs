@@ -282,3 +282,168 @@ fn each_side_is_cut_at_its_own_step() {
         "nothing painted on A before op 3"
     );
 }
+
+/// A one-page document of `/MediaBox [0 0 width height]` (and `crop`, a `/CropBox`, when given)
+/// painting `content`.
+fn one_page(width: f32, height: f32, crop: Option<&str>, content: &str) -> Document {
+    let mut w = pdfxray_fixtures::PdfWriter::new(pdfxray_fixtures::PdfVersion::V1_7);
+    w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    w.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    let crop = crop.map(|c| format!(" /CropBox {c}")).unwrap_or_default();
+    w.object(
+        3,
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}]{crop} /Contents 4 0 R >>"),
+    );
+    w.stream(4, "", content.as_bytes());
+    w.finish_table(&pdfxray_fixtures::Trailer::new(1)).unwrap();
+    Document::from_bytes("one-page", w.into_output().unwrap().bytes).unwrap()
+}
+
+#[test]
+fn b_is_scaled_by_the_smaller_of_the_width_and_height_ratios_and_drawn_at_it() {
+    // A is page-boxes page 2, 300 x 400 pt; B is minimal-one-page, 200 x 100 pt. Widths ask
+    // for 1.5, heights for 4: B is drawn at 1.5 into A's 300 x 400 grid.
+    let (a, b) = (open("page-boxes"), open("minimal-one-page"));
+    let scale_b = |fit| {
+        composite::composite(
+            (&a, 1),
+            (&b, 0),
+            &Request {
+                fit,
+                ..request(Mode::Overlay)
+            },
+        )
+    };
+
+    let scaled = scale_b(Fit::ScaleBToA).unwrap();
+
+    let page_a = render_page(&a, 1, &RenderSpec::new(1.0)).unwrap();
+    let page_b = render_page(
+        &b,
+        0,
+        &RenderSpec {
+            grid: Some(PixelGrid::of(&page_a)),
+            ..RenderSpec::new(1.5)
+        },
+    )
+    .unwrap();
+    let expected = composite::compose(
+        Mode::Overlay,
+        &page_a,
+        &page_b,
+        None,
+        Some(1.5),
+        &Comparator::same_engine(),
+    );
+    assert_eq!(
+        (scaled.b_scale, scaled.width, scaled.height),
+        (Some(1.5), 300, 400)
+    );
+    assert!(
+        scaled == expected,
+        "the composite is not B drawn at 1.5 into A's grid"
+    );
+    // Smoke: without the request, the same pair is refused with the sizes.
+    assert_eq!(
+        scale_b(Fit::Refuse).unwrap_err(),
+        CompositeError::Geometry(
+            "the pages differ in size: A is 300.0 x 400.0 pt, B is 200.0 x 100.0 pt".to_owned()
+        )
+    );
+}
+
+#[test]
+fn pages_within_one_point_of_each_other_share_a_grid_and_further_apart_are_refused() {
+    // A is 100 x 100 pt. B is one point wider, one point taller, then a tenth of a point more.
+    // Both paint a 20 x 20 pt square 10 pt from the bottom-left corner; pages are aligned at the
+    // top-left, so on the taller B the square is a pixel lower: a row of 20 px only B has and
+    // one only A has.
+    let a = one_page(100.0, 100.0, None, "0 g 10 10 20 20 re f");
+    let verdict = |width, height| {
+        let b = one_page(width, height, None, "0 g 10 10 20 20 re f");
+        composite::score_pages((&a, 0), (&b, 0), 1.0, &composite_how())
+            .map(|s| s.differing_pixels)
+            .map_err(|e| e.to_string())
+    };
+
+    let verdicts = [
+        verdict(101.0, 100.0),
+        verdict(100.0, 101.0),
+        verdict(101.1, 100.0),
+        verdict(100.0, 101.1),
+    ];
+
+    let refused = |b: &str| {
+        Err(format!(
+            "the pages differ in size: A is 100.0 x 100.0 pt, B is {b} pt; not overlaid (scaling B \
+             onto A is a separate, explicit choice)"
+        ))
+    };
+    assert_eq!(
+        verdicts,
+        [Ok(0), Ok(40), refused("101.1 x 100.0"), refused("100.0 x 101.1")]
+    );
+    // Smoke: the same size is never refused.
+    assert_eq!(verdict(100.0, 100.0), Ok(0));
+}
+
+/// The default perceptual comparison.
+fn composite_how() -> pdfxray_render::score::Perceptual {
+    pdfxray_render::score::Perceptual::default()
+}
+
+#[test]
+fn registration_moves_b_by_the_offset_on_a_page_whose_crop_box_is_not_at_the_origin() {
+    // One page on both sides: /CropBox [10 10 90 90] on a 100 x 100 pt page, so page-space
+    // (0, 0) is pixel (-10, 90), and a black 20 x 20 pt square at page (30, 30), pixels 20..40
+    // x 40..60. Registered by 3 pt right, B is drawn 3 px left: 3 columns of the square are
+    // B's alone and 3 A's alone.
+    let doc = one_page(100.0, 100.0, Some("[10 10 90 90]"), "0 g 30 30 20 20 re f");
+    let registration = Some(Registration { dx: 3.0, dy: 0.0 });
+    let mask = |registration| {
+        composite::composite(
+            (&doc, 0),
+            (&doc, 0),
+            &Request {
+                registration,
+                ..request(Mode::Mask)
+            },
+        )
+        .unwrap()
+    };
+
+    let registered = mask(registration);
+
+    let page_a = render_page(&doc, 0, &RenderSpec::new(1.0)).unwrap();
+    let page_b = render_page(
+        &doc,
+        0,
+        &RenderSpec {
+            grid: Some(PixelGrid {
+                offset: (-3.0, 0.0),
+                ..PixelGrid::of(&page_a)
+            }),
+            ..RenderSpec::new(1.0)
+        },
+    )
+    .unwrap();
+    let visual = *registered.delta.unwrap().visual().unwrap();
+    assert_eq!(
+        (visual.differing_pixels, visual.ink_added, visual.ink_removed),
+        (120, 60, 60)
+    );
+    assert!(
+        registered
+            == composite::compose(
+                Mode::Mask,
+                &page_a,
+                &page_b,
+                registration,
+                None,
+                &Comparator::same_engine()
+            ),
+        "the composite is not B moved 3 px left"
+    );
+    // Smoke: unregistered, the page matches itself.
+    assert_eq!(mask(None).delta.map(|d| d.differing_pixels()), Some(0));
+}

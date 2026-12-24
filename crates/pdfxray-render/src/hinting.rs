@@ -154,8 +154,12 @@ impl OutlinePen for Pen {
     }
 }
 
+// The tolerances are compared at their exact bounds: equality is what is tested.
 #[cfg(test)]
+#[allow(clippy::float_cmp)]
 mod tests {
+    use pretty_assertions::assert_eq;
+
     use super::*;
 
     #[test]
@@ -170,5 +174,33 @@ mod tests {
             None
         );
         assert_eq!(upright_ppem(Affine::scale(0.5)), None);
+    }
+
+    #[test]
+    fn a_glyph_is_upright_within_a_millionth_of_its_size_and_square_within_a_hundredth() {
+        // 100/1024 px a glyph unit, 97.65625 px an em, flipped: exact in binary, so each
+        // tolerance below is met exactly. `at(a, b, c)` sets the other terms of the matrix.
+        let down = 100.0 / 1024.0;
+        let ppem = Some(down * GLYPH_UNITS);
+        let at = |a: f64, b: f64, c: f64| upright_ppem(Affine::new([a, b, c, -down, 30.0, 40.0]));
+
+        let hinted = [
+            // Turned (b) or sheared (c) by exactly a millionth of its size: still upright.
+            at(down, 1e-6 * down, 0.0),
+            at(down, 0.0, 1e-6 * down),
+            // A millionth of a glyph unit, about ten times that: turned.
+            at(down, 1e-6, 0.0),
+            at(down, 0.0, 1e-6),
+            // Sheared one way only.
+            at(down, 0.5 * down, 0.0),
+            at(down, 0.0, 0.5 * down),
+            // Exactly 1 % wider (101/1024 across), then 2 %.
+            at(101.0 / 1024.0, 0.0, 0.0),
+            at(102.0 / 1024.0, 0.0, 0.0),
+        ];
+
+        assert_eq!(hinted, [ppem, ppem, None, None, None, None, ppem, None]);
+        // Smoke: upright and square, it is hinted at its size.
+        assert_eq!(at(down, 0.0, 0.0), Some(97.656_25));
     }
 }

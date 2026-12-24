@@ -788,4 +788,42 @@ mod tests {
             c.b.to_pixel.rect_to_pixel(Rect::new(0.0, 0.0, 1.0, 1.0))
         );
     }
+
+    #[test]
+    fn an_overlay_is_white_past_the_right_edge_of_the_narrower_page() {
+        // A is one pixel wide, white over black; B is 2 x 2 white. Column 1 is past A's edge:
+        // white there, not the next row's black.
+        let mut a = page(1, 2, WHITE);
+        a.rgba[4..8].copy_from_slice(&BLACK);
+        let b = page(2, 2, WHITE);
+
+        let c = compose(Mode::Overlay, &a, &b, None, None, &Comparator::same_engine());
+
+        assert_eq!(
+            [at(&c, 0, 0), at(&c, 1, 0), at(&c, 0, 1), at(&c, 1, 1)],
+            [WHITE, WHITE, TINT_A, WHITE]
+        );
+        // Smoke: past A's edge the pixel still counts as differing (only B has it).
+        let visual = *c.delta.unwrap().visual().unwrap();
+        assert_eq!((visual.width, visual.height, visual.ink_added), (2, 2, 2));
+    }
+
+    #[test]
+    fn an_overlay_of_two_empty_pages_is_an_empty_bitmap() {
+        // Two 0 x 0 bitmaps.
+        let empty = page(0, 0, WHITE);
+
+        let c = compose(
+            Mode::Overlay,
+            &empty,
+            &empty,
+            None,
+            None,
+            &Comparator::same_engine(),
+        );
+
+        assert_eq!((c.width, c.height, c.rgba), (0, 0, Vec::new()));
+        // Smoke: nothing differs.
+        assert_eq!(c.delta.map(|d| d.differing_pixels()), Some(0));
+    }
 }

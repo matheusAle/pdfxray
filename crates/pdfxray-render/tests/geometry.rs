@@ -11,9 +11,10 @@
 )]
 
 use pdfxray_core::{Document, EngineError, PageIx, Point, Rect};
+use pdfxray_fixtures::{PdfVersion, PdfWriter, Trailer};
 use pdfxray_render::{
-    MAX_SIDE, Overlay, PixelPoint, RenderError, RenderSpec, RenderedPage, page_dimensions, render_page,
-    write_image,
+    AcrobatPrefs, ContentFilter, Emulation, MAX_SIDE, Overlay, PixelGrid, PixelPoint, RenderError,
+    RenderSpec, RenderedPage, Viewer, page_dimensions, page_transform, render_page, write_image,
 };
 use pretty_assertions::assert_eq;
 
@@ -257,4 +258,192 @@ fn png_write_failure_names_the_path() {
         "{err:?}"
     );
     assert!(err.to_string().starts_with("cannot write "), "{err}");
+}
+
+#[test]
+fn a_plain_render_spec_draws_the_page_as_it_is_with_acrobat_as_it_ships() {
+    let spec = RenderSpec::new(2.0);
+
+    // Acrobat ships with "Enhance thin lines", "Show line weights" and the GPU on.
+    assert_eq!(
+        spec,
+        RenderSpec {
+            scale: 2.0,
+            overlays: Vec::new(),
+            content: ContentFilter::All,
+            grid: None,
+            viewer: None,
+            acrobat: AcrobatPrefs {
+                enhance_thin_lines: true,
+                line_weights: true,
+                gpu: true,
+            },
+        }
+    );
+    // Smoke: the same preferences as an emulation's default.
+    assert_eq!(spec.acrobat, Emulation::default().acrobat);
+}
+
+#[test]
+fn a_page_too_small_for_one_pixel_on_either_side_is_refused() {
+    // page-boxes page 1 is 280 x 380 pt as drawn, minimal-one-page 200 x 100 pt: at these
+    // scales one side truncates to 0 pixels and the other to 1.
+    let (turned, wide) = (open("page-boxes"), open("minimal-one-page"));
+    let narrow = (&turned, 0, 0.003);
+    let flat = (&wide, 0, 0.009);
+
+    let refused = [narrow, flat].map(|(doc, page, scale)| {
+        (
+            render_page(doc, page, &RenderSpec::new(scale)).map(|_| ()),
+            page_transform(doc, page, scale).map(|_| ()),
+        )
+    });
+
+    let bad = |width, height| Err(RenderError::BadSize { width, height });
+    assert_eq!(refused, [(bad(0, 1), bad(0, 1)), (bad(1, 0), bad(1, 0))]);
+    // Smoke: a pixel on each side is enough.
+    let tiny = render(&wide, 0, 0.01);
+    assert_eq!((tiny.width, tiny.height, tiny.rgba.len()), (2, 1, 8));
+}
+
+#[test]
+fn a_grid_with_an_empty_side_is_refused() {
+    let doc = open("minimal-one-page");
+    let into = |width, height| {
+        let grid = PixelGrid {
+            width,
+            height,
+            offset: (0.0, 0.0),
+        };
+        render_page(
+            &doc,
+            0,
+            &RenderSpec {
+                grid: Some(grid),
+                ..RenderSpec::new(1.0)
+            },
+        )
+        .map(|page| (page.width, page.height))
+    };
+
+    let sizes = [into(0, 100), into(200, 0), into(1, 1)];
+
+    assert_eq!(
+        sizes,
+        [
+            Err(RenderError::BadSize {
+                width: 0,
+                height: 100
+            }),
+            Err(RenderError::BadSize {
+                width: 200,
+                height: 0
+            }),
+            Ok((1, 1))
+        ]
+    );
+    // Smoke: past the largest side, refused too.
+    assert_eq!(
+        into(MAX_SIDE + 1, 1),
+        Err(RenderError::BadSize {
+            width: MAX_SIDE + 1,
+            height: 1
+        })
+    );
+}
+
+/// A 100 × 100 pt page painting `content`.
+fn page_painting(content: &str) -> Document {
+    let mut w = PdfWriter::new(PdfVersion::V1_7);
+    w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    w.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    w.object(
+        3,
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+    );
+    w.stream(4, "", content.as_bytes());
+    w.finish_table(&Trailer::new(1)).unwrap();
+    Document::from_bytes("painting", w.into_output().unwrap().bytes).unwrap()
+}
+
+/// The grey levels of pixels `xs` of row `y`.
+fn row(page: &RenderedPage, y: u32, xs: std::ops::Range<u32>) -> Vec<u8> {
+    xs.map(|x| page.rgba[((y * page.width + x) * 4) as usize])
+        .collect()
+}
+
+#[test]
+fn a_grid_too_tall_to_multisample_is_drawn_at_one_sample_per_pixel() {
+    // A black triangle whose diagonal crosses pixel row 50 at column 50. Acrobat on the GPU
+    // draws 3 × 3 samples per pixel, so a grid side may be at most MAX_SIDE / 3 = 5461 pixels.
+    let doc = page_painting("0 g 10 10 m 90 10 l 10 90 l f");
+    let acrobat = |height, gpu| {
+        let spec = RenderSpec {
+            viewer: Some(Viewer::Acrobat),
+            acrobat: AcrobatPrefs {
+                gpu,
+                ..AcrobatPrefs::default()
+            },
+            grid: Some(PixelGrid {
+                width: 100,
+                height,
+                offset: (0.0, 0.0),
+            }),
+            ..RenderSpec::new(1.0)
+        };
+        render_page(&doc, 0, &spec).unwrap()
+    };
+
+    let fits = acrobat(5461, true);
+    let too_tall = acrobat(5462, true);
+
+    // Multisampled, the edge pixel is covered by 3 of 9 samples.
+    assert_eq!(row(&fits, 50, 46..54), [0, 0, 0, 0, 85, 255, 255, 255]);
+    assert_eq!(
+        (too_tall.width, too_tall.height, too_tall.rgba.len()),
+        (100, 5462, 100 * 5462 * 4)
+    );
+    assert_ne!(
+        row(&too_tall, 50, 46..54),
+        row(&fits, 50, 46..54),
+        "a grid too tall is not multisampled"
+    );
+    // Smoke: on the GDI path the grid's height changes nothing.
+    assert_eq!(
+        row(&acrobat(5462, false), 50, 46..54),
+        row(&acrobat(100, false), 50, 46..54)
+    );
+}
+
+#[test]
+fn a_grid_too_tall_to_multisample_is_drawn_as_the_gdi_path_draws() {
+    // A grid too tall for Acrobat's 3x3 GPU samples is drawn with one sample and the GDI path's
+    // rules, not the GPU's aliased ones: the triangle's edge pixel is blended to 124, as GDI
+    // draws it, not left hard at 0.
+    let doc = page_painting("0 g 10 10 m 90 10 l 10 90 l f");
+    let acrobat = |height, gpu| {
+        let spec = RenderSpec {
+            viewer: Some(Viewer::Acrobat),
+            acrobat: AcrobatPrefs {
+                gpu,
+                ..AcrobatPrefs::default()
+            },
+            grid: Some(PixelGrid {
+                width: 100,
+                height,
+                offset: (0.0, 0.0),
+            }),
+            ..RenderSpec::new(1.0)
+        };
+        render_page(&doc, 0, &spec).unwrap()
+    };
+
+    let too_tall = acrobat(5462, true);
+
+    assert_eq!(row(&too_tall, 50, 46..54), row(&acrobat(100, false), 50, 46..54));
+    // Smoke: the GDI path blends the edge pixel.
+    assert_eq!(
+        row(&acrobat(100, false), 50, 46..54),
+        [0, 0, 0, 0, 124, 255, 255, 255]
+    );
 }

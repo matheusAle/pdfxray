@@ -657,9 +657,226 @@ impl Watch {
 
 #[cfg(test)]
 mod tests {
+    use pdfxray_fixtures::{PdfVersion, PdfWriter, Trailer};
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::Transform;
+
+    /// A `width` x 1 bitmap at identity of the given pixels.
+    fn strip(pixels: &[[u8; 4]]) -> RenderedPage {
+        RenderedPage {
+            width: u32::try_from(pixels.len()).unwrap(),
+            height: 1,
+            rgba: pixels.concat(),
+            page_to_pixel: Transform::new(kurbo::Affine::IDENTITY).unwrap(),
+        }
+    }
+
+    /// A scene as the text of its page: media box, resources, content and fit.
+    fn written(scene: &Scene) -> ([String; 4], &str, &str, Fit) {
+        let b = scene.media_box;
+        (
+            [b.x0, b.y0, b.x1, b.y1].map(num),
+            &scene.resources,
+            &scene.content,
+            scene.fit,
+        )
+    }
+
+    /// The font object `n` of `doc`.
+    fn font_visual(doc: &Document, n: u32) -> FontVisual {
+        match doc.visual(ObjRef::new(n, 0)).unwrap().kind {
+            VisualKind::Font(font) => *font,
+            other => panic!("{n} 0 obj is not a font: {other:?}"),
+        }
+    }
+
+    /// `n` grey swatches `columns` to a row.
+    fn space(n: usize, columns: usize) -> ColorSpaceVisual {
+        ColorSpaceVisual {
+            family: "Separation".to_owned(),
+            summary: String::new(),
+            components: 1,
+            icc_profile: false,
+            swatches: vec![vec![0.5]; n],
+            columns,
+        }
+    }
+
+    #[test]
+    fn ink_is_how_much_darker_than_white_a_pixel_is() {
+        // White, black, mid grey, and the three primaries: their Rec. 601 luma taken from 255.
+        let page = strip(&[
+            [255, 255, 255, 255],
+            [0, 0, 0, 255],
+            [128, 128, 128, 255],
+            [255, 0, 0, 255],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+        ]);
+
+        let mask = InkMask::of(&page, GLYPH_EM);
+
+        assert_eq!(
+            (mask.width, mask.height, mask.em, mask.coverage.clone()),
+            (6, 1, GLYPH_EM, vec![0, 255, 127, 179, 106, 226])
+        );
+        // The pad is the 0.15 em margin at 48 pixels per em.
+        assert!((mask.pad - 7.2).abs() < 1e-5, "pad {}", mask.pad);
+        // Smoke: the specimen's pad is at its own em.
+        let specimen = InkMask::of(&page, SPECIMEN_EM);
+        assert!((specimen.pad - 16.8).abs() < 1e-5, "pad {}", specimen.pad);
+    }
+
+    #[test]
+    fn a_mask_is_blank_only_when_no_pixel_has_ink() {
+        let mask = |coverage: Vec<u8>| InkMask {
+            width: 2,
+            height: 1,
+            em: GLYPH_EM,
+            pad: 0.0,
+            coverage,
+        };
+
+        let blank = [vec![0, 0], vec![0, 1], vec![255, 255]].map(|c| mask(c).is_blank());
+
+        assert_eq!(blank, [true, false, false]);
+        // Smoke: a mask without pixels has no ink either.
+        assert!(mask(Vec::new()).is_blank());
+    }
+
+    #[test]
+    fn a_glyph_page_is_the_font_box_and_advance_with_a_margin_round_them() {
+        // Two Type 3 fonts showing `a` (width 1000): 5 with the box 0..1000 (ascent 1, descent 0,
+        // so the default descent -0.2 applies), 7 with -500..0 (ascent 0, so the default 0.8).
+        let mut w = PdfWriter::new(PdfVersion::V1_7);
+        w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        w.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        w.object(
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] \
+             /Resources << /Font << /A 5 0 R /B 7 0 R >> >> /Contents 4 0 R >>",
+        );
+        w.stream(4, "", b"BT /A 10 Tf (a) Tj /B 10 Tf (a) Tj ET");
+        let font = |bbox: &str| {
+            format!(
+                "<< /Type /Font /Subtype /Type3 /FontBBox [{bbox}] /FontMatrix [0.001 0 0 0.001 0 0] \
+                 /CharProcs << /a 6 0 R >> /Encoding << /Differences [97 /a] >> \
+                 /FirstChar 97 /LastChar 97 /Widths [1000] /Resources << >> >>"
+            )
+        };
+        w.object(5, font("0 0 1000 1000"));
+        w.stream(6, "", b"1000 0 d0");
+        w.object(7, font("0 -500 1000 0"));
+        w.finish_table(&Trailer::new(1)).unwrap();
+        let doc = Document::from_bytes("type3", w.into_output().unwrap().bytes).unwrap();
+        let (a, b) = (font_visual(&doc, 5), font_visual(&doc, 7));
+
+        let glyph_a = text_scene(&a, &a.glyphs, "5 0 R", GLYPH_EM);
+        let glyph_b = text_scene(&b, &b.glyphs, "7 0 R", GLYPH_EM);
+
+        // 24 points a glyph with 3.6 (0.15 em) round it: 1 em + 7.2 wide; (1 + 0.2) em + 7.2
+        // tall with the baseline 0.2 em + 3.6 up; (0.8 + 0.5) em + 7.2 with it 0.5 em + 3.6 up.
+        assert_eq!(
+            [written(&glyph_a), written(&glyph_b)],
+            [
+                (
+                    ["0", "0", "31.2", "36"].map(str::to_owned),
+                    "<< /Font << /PdfxrayObject 5 0 R >> >>",
+                    "BT /PdfxrayObject 24 Tf 1 0 0 1 3.6 8.4 Tm [<61>] TJ ET",
+                    Fit::Scale(2.0)
+                ),
+                (
+                    ["0", "0", "31.2", "38.4"].map(str::to_owned),
+                    "<< /Font << /PdfxrayObject 7 0 R >> >>",
+                    "BT /PdfxrayObject 24 Tf 1 0 0 1 3.6 15.6 Tm [<61>] TJ ET",
+                    Fit::Scale(2.0)
+                ),
+            ]
+        );
+        // Smoke: the specimen's em only changes the scale, not the page.
+        let specimen = text_scene(&a, &a.glyphs, "5 0 R", SPECIMEN_EM);
+        assert_eq!(
+            (specimen.media_box, specimen.fit),
+            (glyph_a.media_box, Fit::Scale(SPECIMEN_EM / 24.0))
+        );
+    }
+
+    #[test]
+    fn swatches_fill_rows_of_columns_from_the_top_left() {
+        // Three swatches two to a row: two rows of 20-point squares 4 apart, 12 of margin.
+        let space = space(3, 2);
+
+        let page = swatch_page(&space);
+        let corners: Vec<(f64, f64)> = (0..3).map(|i| swatch_corner(&space, i)).collect();
+
+        // 2 * 20 + 4 + 2 * 12 = 68 each way; the first row is the top one.
+        assert_eq!(page, (68.0, 68.0));
+        assert_eq!(corners, vec![(12.0, 36.0), (36.0, 36.0), (12.0, 12.0)]);
+        // Smoke: one swatch is one square in its margin.
+        let one = self::space(1, 2);
+        assert_eq!(
+            (swatch_page(&one), swatch_corner(&one, 0)),
+            ((68.0, 44.0), (12.0, 12.0))
+        );
+    }
+
+    #[test]
+    fn a_space_without_swatches_or_columns_still_has_one_cell() {
+        // No swatch at all (three columns), and one swatch with zero columns.
+        let (empty, no_columns) = (space(0, 3), space(1, 0));
+
+        let pages = [swatch_page(&empty), swatch_page(&no_columns)];
+
+        // 3 * 20 + 2 * 4 + 24 = 92 wide; one row is 20 + 24 = 44 tall.
+        assert_eq!(pages, [(92.0, 44.0), (44.0, 44.0)]);
+        assert_eq!(swatch_corner(&no_columns, 0), (12.0, 12.0));
+        // Smoke: zero columns lays swatches one to a row.
+        assert_eq!(swatch_corner(&space(2, 0), 1), (12.0, 12.0));
+    }
+
+    #[test]
+    fn a_swatch_centre_past_the_bitmap_reads_its_last_pixel() {
+        // One swatch, its centre at (22, 22): past a 1 x 1 red bitmap, inside a 30 x 30 one.
+        let space = space(1, 1);
+        let red = strip(&[[255, 0, 0, 255]]);
+        let mut large = RenderedPage {
+            width: 30,
+            height: 30,
+            rgba: [255; 4].repeat(30 * 30),
+            page_to_pixel: Transform::new(kurbo::Affine::IDENTITY).unwrap(),
+        };
+        let centre = (22 * 30 + 22) * 4;
+        large.rgba[centre..centre + 4].copy_from_slice(&[0, 0, 255, 255]);
+
+        let colours = [swatch_colors(&space, &red), swatch_colors(&space, &large)];
+
+        assert_eq!(colours, [vec![[255, 0, 0]], vec![[0, 0, 255]]]);
+        // Smoke: no swatch, no colour.
+        assert_eq!(swatch_colors(&self::space(0, 1), &red), Vec::<[u8; 3]>::new());
+    }
+
+    #[test]
+    fn a_bar_turns_the_axis_to_run_left_to_right_through_its_middle() {
+        // The axis from (10, 20) to (40, 60): 50 long at cos 0.6, sin 0.8; the bar is 6.25 deep.
+        let bar = bar_scene(Point::new(10.0, 20.0), Point::new(40.0, 60.0), "4 0 R");
+
+        // The rotation by -53.13 degrees, then (10, 20) moved to (0, 3.125):
+        // e = -(0.6 * 10 + 0.8 * 20) = -22, f = 3.125 - (0.6 * 20 - 0.8 * 10) = -0.875.
+        assert_eq!(
+            bar,
+            Some(Scene {
+                media_box: Rect::new(0.0, 0.0, 50.0, 6.25),
+                resources: "<< /Shading << /PdfxrayObject 4 0 R >> >>".to_owned(),
+                content: "q 0.6 -0.8 0.8 0.6 -22 -0.875 cm /PdfxrayObject sh Q".to_owned(),
+                fit: Fit::Longest(PREVIEW_SIDE),
+            })
+        );
+        // Smoke: an axis of no length has no bar.
+        let point = Point::new(10.0, 20.0);
+        assert_eq!(bar_scene(point, point, "4 0 R"), None);
+    }
 
     #[test]
     fn references_print_like_the_file_writes_them() {

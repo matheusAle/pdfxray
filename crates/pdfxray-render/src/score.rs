@@ -744,4 +744,175 @@ mod tests {
         // Smoke: nothing to draw.
         assert_eq!(image, Vec::<u8>::new());
     }
+
+    #[test]
+    fn the_anti_aliasing_note_appears_from_one_pixel_and_says_whether_it_counts() {
+        // One identical white pixel on each side: nothing differs, nothing is anti-aliasing.
+        let none = score(&page(1, 1, WHITE), &page(1, 1, WHITE), &Perceptual::default());
+        let one = VisualScore {
+            anti_aliased: 1,
+            ..none
+        };
+        let counted = VisualScore {
+            anti_aliased: 346,
+            include_aa: true,
+            ..none
+        };
+
+        assert_eq!(
+            [none.anti_aliasing(), one.anti_aliasing(), counted.anti_aliasing()],
+            [
+                None,
+                Some("1 px anti-aliasing, ignored".to_owned()),
+                Some("346 px anti-aliasing, counted".to_owned())
+            ]
+        );
+        // Smoke: the note is beside the score, which stays the differing pixels alone.
+        assert_eq!(one.summary(), "0 px differ (0.00%)");
+    }
+
+    #[test]
+    fn a_share_reads_in_hundredths_of_a_percent_and_a_tiny_one_never_as_none() {
+        // 0.000_05 is the smallest share that rounds to 0.01 %: below it, `<0.01%`.
+        let read = [0.0, 0.000_01, 0.000_05, 0.007, 1.0].map(percent);
+
+        assert_eq!(read, ["0.00%", "<0.01%", "0.01%", "0.70%", "100.00%"]);
+        // Smoke: the summary says the same share.
+        let s = VisualScore {
+            differing_pixels: 7,
+            width: 10,
+            height: 100,
+            ..score(&page(1, 1, WHITE), &page(1, 1, WHITE), &Perceptual::default())
+        };
+        assert_eq!(s.summary(), "7 px differ (0.70%)");
+    }
+
+    #[test]
+    fn pixels_alike_over_white_are_the_same_even_at_threshold_zero() {
+        // Transparent black and opaque white are different bytes but both white over white:
+        // their distance is 0, which is within a threshold of 0.
+        let exact = Perceptual {
+            threshold: 0.0,
+            ..Perceptual::default()
+        };
+
+        let s = score(&page(1, 1, WHITE), &page(1, 1, [0, 0, 0, 0]), &exact);
+
+        assert_eq!(
+            (s.differing_pixels, s.ink_added, s.ink_removed, s.anti_aliased),
+            (0, 0, 0, 0)
+        );
+        // Smoke: at threshold 0, one step of grey differs.
+        let near = score(&page(1, 1, WHITE), &page(1, 1, gray(254)), &exact);
+        assert_eq!((near.differing_pixels, near.ink_added), (1, 1));
+    }
+
+    #[test]
+    fn a_tie_in_brightness_counts_as_ink_added_whichever_side_it_is() {
+        // Two translucent colours of exactly the same luma over white, far apart in hue: an
+        // orange at alpha 212 and a teal at alpha 237.
+        let (orange, teal) = ([246, 78, 0, 212], [42, 180, 135, 237]);
+        assert_eq!(y_of(over_white(orange)), y_of(over_white(teal)));
+
+        let forward = score(&page(1, 1, orange), &page(1, 1, teal), &Perceptual::default());
+        let back = score(&page(1, 1, teal), &page(1, 1, orange), &Perceptual::default());
+
+        assert_eq!(
+            [
+                (forward.differing_pixels, forward.ink_added, forward.ink_removed),
+                (back.differing_pixels, back.ink_added, back.ink_removed)
+            ],
+            [(1, 1, 0), (1, 1, 0)]
+        );
+        // Smoke: a strictly darker B is added and a strictly lighter one removed.
+        assert_eq!(
+            (distance(WHITE, BLACK).1, distance(BLACK, WHITE).1),
+            (true, false)
+        );
+    }
+
+    #[test]
+    fn brightness_is_rec_601_luma_over_white_in_thousandths() {
+        // Each primary weighs 299, 587 and 114 thousandths; a translucent pixel is laid on
+        // white first (black at alpha 128 is level 127).
+        let levels = [
+            WHITE,
+            BLACK,
+            [255, 0, 0, 255],
+            [0, 255, 0, 255],
+            [0, 0, 255, 255],
+            [10, 20, 30, 255],
+            [0, 0, 0, 0],
+            [0, 0, 0, 128],
+        ]
+        .map(brightness);
+
+        assert_eq!(
+            levels,
+            [
+                255_000,
+                0,
+                255 * 299,
+                255 * 587,
+                255 * 114,
+                10 * 299 + 20 * 587 + 30 * 114,
+                255_000,
+                127_000
+            ]
+        );
+        // Smoke: a grey is a thousand times its level.
+        assert_eq!(brightness(gray(77)), 77_000);
+    }
+
+    #[test]
+    fn the_neighbours_of_a_pixel_stay_inside_the_grid_in_reading_order() {
+        // A 3 x 3 grid: a corner has three neighbours, the centre all eight.
+        let of = |x, y| neighbours(x, y, 3, 3).collect::<Vec<_>>();
+
+        assert_eq!(of(0, 0), [(1, 0), (0, 1), (1, 1)]);
+        assert_eq!(of(2, 2), [(1, 1), (2, 1), (1, 2)]);
+        assert_eq!(
+            of(1, 1),
+            [(0, 0), (1, 0), (2, 0), (0, 1), (2, 1), (0, 2), (1, 2), (2, 2)]
+        );
+        // Smoke: a single pixel has none.
+        assert_eq!(neighbours(0, 0, 1, 1).count(), 0);
+    }
+
+    #[test]
+    fn a_tie_for_the_darkest_neighbour_goes_to_the_first_in_reading_order() {
+        // A 5 x 5 page of distinct greys around the centre (2, 2), which is 40 on A and 100 on
+        // B. Two of its neighbours are black: (1, 1) first in reading order, inside a black
+        // 2 x 2 block (flat), and (3, 3) alone (not flat). Its brightest neighbour, 170 at
+        // (2, 3), is not flat either. So the centre is anti-aliasing only through (1, 1).
+        let levels = |centre: u8| {
+            [
+                [0, 0, 50, 60, 70],
+                [0, 0, 80, 90, 100],
+                [110, 120, centre, 130, 140],
+                [150, 160, 170, 0, 180],
+                [190, 200, 210, 220, 230],
+            ]
+        };
+        let draw = |rows: [[u8; 5]; 5]| {
+            let mut p = page(5, 5, WHITE);
+            for (y, row) in (0..).zip(rows) {
+                for (x, v) in (0..).zip(row) {
+                    set(&mut p, x, y, gray(v));
+                }
+            }
+            p
+        };
+
+        let s = score(&draw(levels(40)), &draw(levels(100)), &Perceptual::default());
+
+        assert_eq!((s.anti_aliased, s.differing_pixels), (1, 0));
+        // Smoke: without the black block around (1, 1), nothing flat is left: the change counts.
+        let mut lone = levels(40);
+        lone[0][0] = 10;
+        let mut lone_b = levels(100);
+        lone_b[0][0] = 10;
+        let s = score(&draw(lone), &draw(lone_b), &Perceptual::default());
+        assert_eq!((s.anti_aliased, s.differing_pixels, s.ink_removed), (0, 1, 1));
+    }
 }

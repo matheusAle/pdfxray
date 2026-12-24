@@ -994,3 +994,28 @@ fn chrome_and_acrobat_leave_a_type3_run_where_it_falls() {
         draw(&helvetica, None).rgba
     );
 }
+
+#[test]
+fn acrobat_hints_text_the_same_on_the_gpu_as_on_gdi() {
+    // At 96 DPI, 9 pt JetBrains Mono (12 px an em) from x 10.5, y 50.5 pt (pixel 14, 66): a
+    // run of `I`s and one of `H`s, whose hinted stems and bars fall on whole pixels. On the GPU
+    // the page is drawn on 3 × 3 samples a pixel; text is still hinted at 12 px an em there.
+    let doc = mono_page("BT /F2 9 Tf 10.5 50.5 Td (IIII) Tj 0 -20 Td (HHHH) Tj ET");
+    let at = |gpu| {
+        let spec = RenderSpec {
+            viewer: Some(Viewer::Acrobat),
+            acrobat: AcrobatPrefs {
+                gpu,
+                ..AcrobatPrefs::default()
+            },
+            ..RenderSpec::new(96.0 / 72.0)
+        };
+        render_page(&doc, 0, &spec).unwrap()
+    };
+
+    let (gpu, gdi) = (at(true), at(false));
+
+    assert_eq!(gpu.rgba, gdi.rgba);
+    // Smoke: hinting shows; pdfxray's own, unhinted drawing of the text differs.
+    assert_ne!(gdi.rgba, at_96_dpi(&doc, None).rgba);
+}

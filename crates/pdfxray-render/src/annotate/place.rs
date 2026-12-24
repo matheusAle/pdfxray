@@ -103,13 +103,19 @@ mod tests {
         // The chip of the box to the right takes the place beside the line.
         let chip = rect(205.0, 100.0, 221.0, 114.0);
         let above = badge_spot(&g, line, &[chip]);
-        assert_eq!(above.y, 100.0 - r - f64::from(BADGE_GAP));
+        assert_eq!(
+            above,
+            PixelPoint::new(200.0 - r, 100.0 - r - f64::from(BADGE_GAP))
+        );
         assert!(!PixelRect::around(above, r).intersects(&chip));
 
-        // With the room above taken as well, it goes below.
+        // With the room above taken as well, it goes below, its right edge on the box's.
         let taken = [chip, PixelRect::around(above, r)];
         let below = badge_spot(&g, line, &taken);
-        assert_eq!(below.y, 112.0 + r + f64::from(BADGE_GAP));
+        assert_eq!(
+            below,
+            PixelPoint::new(200.0 - r, 112.0 + r + f64::from(BADGE_GAP))
+        );
 
         // With none free it stays beside the box, where the badge always was.
         let all = [chip, PixelRect::around(above, r), PixelRect::around(below, r)];
@@ -146,5 +152,28 @@ mod tests {
         // Smoke: a point line leaves the label on it.
         let p = PixelPoint::new(5.0, 5.0);
         assert_eq!(clear_beside(&g, p, p, (10.0, 10.0)), p);
+    }
+
+    #[test]
+    fn a_label_moves_off_a_flat_line_by_half_its_height_and_back_inside_from_the_far_side() {
+        let g = grid();
+        // A flat line 100..300 at y 200 going right: its normal points down.
+        let at = clear_beside(
+            &g,
+            PixelPoint::new(100.0, 200.0),
+            PixelPoint::new(300.0, 200.0),
+            (100.0, 20.0),
+        );
+
+        // Half the height plus half of BESIDE below the middle.
+        assert_eq!(at, PixelPoint::new(200.0, 200.0 + 10.0 + 5.5));
+        // Past the right and the top edges it moves left and down.
+        assert_eq!(
+            inside(g.bounds, rect(570.0, -5.0, 630.0, 15.0)),
+            rect(540.0, 0.0, 600.0, 20.0)
+        );
+        // Smoke: a label already inside stays where it is.
+        let within = rect(10.0, 10.0, 590.0, 390.0);
+        assert_eq!(inside(g.bounds, within), within);
     }
 }

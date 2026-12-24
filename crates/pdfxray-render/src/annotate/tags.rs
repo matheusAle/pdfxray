@@ -313,4 +313,139 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn an_artifact_sequence_shows_under_artifacts_and_takes_its_chip_only_with_the_labels() {
+        // No elements, one artifact sequence (number 3, painting 10,10..50,20) on page 2.
+        let artifacts = [ArtifactBox {
+            seq: 3,
+            rect: Rect::new(10.0, 10.0, 50.0, 20.0),
+        }];
+        let everything = |_: RoleClass, _: &str| true;
+        let marks = |show| {
+            tag_scene(&TagView {
+                page: 2,
+                artifacts: &artifacts,
+                ..view(&[], show, &everything)
+            })
+            .marks
+        };
+        let boxes = TagShow {
+            boxes: true,
+            artifacts: true,
+            ..TagShow::default()
+        };
+        let sequence = Mark {
+            node: NodeId::Artifact { page: 2, seq: 3 },
+            rect: Rect::new(10.0, 10.0, 50.0, 20.0),
+            color: role_rgba(RoleClass::Artifact),
+            look: Look::Thin,
+            outlined: true,
+            strength: 1.0,
+            chip: None,
+        };
+
+        assert_eq!(marks(boxes), std::slice::from_ref(&sequence));
+        assert_eq!(
+            marks(TagShow {
+                labels: true,
+                ..boxes
+            }),
+            [Mark {
+                chip: Some(Chip {
+                    text: ARTIFACT_CHIP.to_owned(),
+                    corner: Corner::TopLeft,
+                    scope: None,
+                }),
+                ..sequence
+            }]
+        );
+        // Smoke: with boxes and labels but not *Artifacts*, the sequence is not there.
+        assert_eq!(
+            marks(TagShow {
+                labels: true,
+                artifacts: false,
+                ..boxes
+            }),
+            []
+        );
+    }
+
+    /// Step `index` of a reading order, numbering `id`.
+    fn order_step(index: usize, id: u32, role: &str, class: RoleClass, kind: StepKind) -> OrderStep {
+        let y = f64::from(id) * 10.0;
+        OrderStep {
+            index,
+            id: NodeId::Page(id),
+            role: role.to_owned(),
+            class,
+            rect: Rect::new(0.0, y, 100.0, y + 8.0),
+            kind,
+            backtrack: kind == StepKind::Backtrack,
+            preview: String::new(),
+        }
+    }
+
+    #[test]
+    fn the_path_takes_a_step_s_focus_from_its_box_dashes_a_detour_and_notes_a_backtrack() {
+        // A `TH` cell with a box (element 1), then a detour into a paragraph without one
+        // (element 9), then back up to a figure (element 5). In focus: header cells, known by
+        // the standard type of their box, and paragraphs.
+        let tags = [TagBox {
+            id: NodeId::Page(1),
+            ..tag("TH", "TH", RoleClass::Table)
+        }];
+        let order = ReadingOrder {
+            steps: vec![
+                order_step(1, 1, "TH", RoleClass::Table, StepKind::First),
+                order_step(2, 9, "P", RoleClass::Paragraph, StepKind::Detour),
+                order_step(3, 5, "Figure", RoleClass::Figure, StepKind::Backtrack),
+            ],
+            backtracks: 1,
+        };
+        let focus = |class: RoleClass, standard: &str| standard == "TH" || class == RoleClass::Paragraph;
+        let path = |order| {
+            tag_scene(&TagView {
+                order,
+                ..view(&tags, TagShow::default(), &focus)
+            })
+            .path
+        };
+        let rect = |id: u32| order_step(0, id, "", RoleClass::Other, StepKind::First).rect;
+
+        assert_eq!(
+            path(Some(&order)),
+            [
+                Step {
+                    node: NodeId::Page(1),
+                    rect: rect(1),
+                    label: "1".to_owned(),
+                    backtrack: false,
+                    dashed: false,
+                    note: None,
+                    strength: 1.0,
+                },
+                Step {
+                    node: NodeId::Page(9),
+                    rect: rect(9),
+                    label: "2".to_owned(),
+                    backtrack: false,
+                    dashed: true,
+                    note: None,
+                    strength: 1.0,
+                },
+                Step {
+                    node: NodeId::Page(5),
+                    rect: rect(5),
+                    label: "3".to_owned(),
+                    backtrack: true,
+                    dashed: false,
+                    note: Some("↰ goes back up: P read before Figure".to_owned()),
+                    strength: UNFOCUSED_PATH,
+                },
+            ]
+        );
+        // Smoke: without an order there is no path.
+        assert_eq!(path(None), []);
+    }
 }

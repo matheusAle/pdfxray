@@ -310,3 +310,37 @@ fn a_saved_image_is_drawn_at_its_own_size_however_large() {
     let refused = pdfxray_render::render_image(&doc, &page).unwrap_err();
     assert!(refused.to_string().contains("not an image"), "{refused}");
 }
+
+#[test]
+fn an_image_whose_data_cannot_be_decoded_is_not_drawn() {
+    // Object 4 claims to be a 2 x 2 JPEG but holds no JPEG; object 5 is a 1 x 1 grey sample.
+    let mut w = PdfWriter::new(PdfVersion::V1_7);
+    w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    w.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    w.object(
+        3,
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Im1 4 0 R /Im2 5 0 R >> >> >>",
+    );
+    w.stream(
+        4,
+        "/Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode",
+        b"not a jpeg",
+    );
+    w.stream(
+        5,
+        "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8",
+        &[0x80],
+    );
+    w.finish_table(&Trailer::new(1)).unwrap();
+    let doc = Document::from_bytes("broken-image", w.into_output().unwrap().bytes).unwrap();
+
+    let broken = preview(&doc, 4);
+
+    assert_eq!(broken, Err(PreviewError::ImageDecode));
+    // Smoke: the image that decodes is drawn, one pixel per sample.
+    let good = picture(&doc, 5);
+    assert_eq!(
+        (good.width, good.height, good.rgba),
+        (1, 1, vec![0x80, 0x80, 0x80, 0xFF])
+    );
+}

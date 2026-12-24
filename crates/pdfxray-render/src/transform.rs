@@ -189,4 +189,53 @@ mod tests {
         assert_eq!(Transform::new(Affine::scale(0.0)), None);
         assert_eq!(Transform::new(Affine::scale(f64::NAN)), None);
     }
+
+    #[test]
+    fn the_square_around_a_disc_is_its_diameter_wide_and_centred_on_it() {
+        // A disc of radius 3 at (10, 20).
+        let square = PixelRect::around(PixelPoint::new(10.0, 20.0), 3.0);
+
+        assert_eq!(
+            square,
+            PixelRect {
+                x0: 7.0,
+                y0: 17.0,
+                x1: 13.0,
+                y1: 23.0
+            }
+        );
+        // Smoke: its centre is the disc's.
+        assert_eq!(square.center(), PixelPoint::new(10.0, 20.0));
+    }
+
+    #[test]
+    fn rectangles_that_only_touch_intersect_and_a_gap_keeps_them_apart() {
+        // A 10 x 10 square, and its neighbours sharing its right edge and its bottom edge.
+        let square = PixelRect {
+            x0: 0.0,
+            y0: 0.0,
+            x1: 10.0,
+            y1: 10.0,
+        };
+        let right = square.translate(10.0, 0.0);
+        let below = square.translate(0.0, 10.0);
+
+        assert_eq!(
+            [
+                square.intersects(&right),
+                right.intersects(&square),
+                square.intersects(&below),
+                below.intersects(&square)
+            ],
+            [true; 4]
+        );
+        // Smoke: a hundredth of a pixel apart, they do not.
+        assert_eq!(
+            [
+                square.intersects(&square.translate(10.01, 0.0)),
+                square.intersects(&square.translate(0.0, -10.01))
+            ],
+            [false; 2]
+        );
+    }
 }
