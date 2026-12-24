@@ -248,3 +248,86 @@ fn pages_without_operators_take_no_positions_and_jumps_pass_over_pages_that_pain
     assert!(doc.is_state_only(2, 0) && doc.is_state_only(2, 1));
     assert!(!doc.is_state_only(0, 1) && !doc.is_state_only(3, 1));
 }
+
+#[test]
+fn a_fill_clipped_away_entirely_counts_as_fully_visible() {
+    // The fill of 20 20 10 10 (op 4) is clipped to 0 0 10 10: nothing of it shows, so its box
+    // has no area.
+    let doc = single_page(
+        "/MediaBox [0 0 100 100]",
+        "0 0 10 10 re W n 20 20 10 10 re f",
+        |_| {},
+    );
+
+    let hidden = doc.paint_step(0, 4).unwrap();
+
+    assert_eq!(
+        hidden,
+        pdfxray_core::PaintStep {
+            step: 5,
+            total: 5,
+            paints_over: vec![],
+            covered_by: vec![],
+            visible_fraction: 1.0,
+            approximate: true,
+        }
+    );
+    // Smoke: unclipped, the same fill is a quarter covered by one painted 5 pt up and right.
+    let unclipped = single_page(
+        "/MediaBox [0 0 100 100]",
+        "20 20 10 10 re f 25 25 10 10 re f",
+        |_| {},
+    );
+    let shown = unclipped.paint_step(0, 1).unwrap();
+    assert_eq!(
+        (shown.covered_by, shown.visible_fraction),
+        (vec![NodeId::Op { page: 0, ix: 3 }], 0.75)
+    );
+}
+
+#[test]
+fn a_jump_into_the_next_page_stops_at_its_first_operator_when_that_one_paints() {
+    // Page 1 fills a square (ops 0 and 1). Page 2 draws a 1 x 1 image first (op 0), then fills a
+    // square (ops 1 and 2).
+    let mut w = PdfWriter::new(PdfVersion::V1_7);
+    w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    w.object(
+        2,
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 100 100] >>",
+    );
+    w.object(3, "<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>");
+    w.object(
+        4,
+        "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im0 7 0 R >> >> /Contents 6 0 R >>",
+    );
+    w.stream(5, "", b"0 0 10 10 re f");
+    w.stream(6, "", b"/Im0 Do 50 50 10 10 re f");
+    w.stream(
+        7,
+        "/Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8",
+        b"\x80",
+    );
+    w.finish_table(&Trailer::new(1)).unwrap();
+    let doc = Document::from_bytes("two.pdf", w.into_output().unwrap().bytes).unwrap();
+
+    let forward = doc.next_visible_change_in_document(OpPosition::new(0, 1), true);
+
+    assert_eq!(forward, Some(OpPosition::new(1, 0)), "the image paints first");
+    // Smoke: back from the image lands on page 1's fill.
+    assert_eq!(
+        doc.next_visible_change_in_document(OpPosition::new(1, 0), false),
+        Some(OpPosition::new(0, 1))
+    );
+}
+
+#[test]
+fn an_encrypted_file_has_no_operators_in_the_paint_order() {
+    // The engine refuses encrypted-stub, so its one page has no captured operators.
+    let doc = open("encrypted-stub");
+
+    let positions: Vec<Option<OpPosition>> = (0..2).map(|i| doc.op_at(i)).collect();
+
+    assert_eq!((doc.op_total(), positions), (0, vec![None, None]));
+    // Smoke: the page itself is there.
+    assert_eq!(doc.page_count(), 1);
+}

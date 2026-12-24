@@ -132,7 +132,8 @@ impl TagTree {
         budget: usize,
     ) {
         for kid in &self.elems[ei].kids {
-            if *count >= budget {
+            // As in `push_words`: reading stops once more than `budget` characters are in.
+            if *count > budget {
                 return;
             }
             match kid {
@@ -411,18 +412,14 @@ impl TagTree {
     fn content_group(&self, doc: &Document, ei: usize) -> Option<PropGroup> {
         let e = &self.elems[ei];
         let mut g = PropGroup::new("Content");
-        let mut any = false;
         if let Some(page) = e.eff_page {
             g = g.link("Page", Self::page_label(page), NodeId::Page(page));
-            any = true;
         }
         for kid in &e.kids {
-            any = true;
             g = match kid {
-                Kid::Elem(_) => {
-                    any = e.eff_page.is_some() || any;
-                    g
-                }
+                // A child element is listed under Structure, its text shows below; an object
+                // reference that names nothing adds nothing.
+                Kid::Elem(_) | Kid::Object { obj: None, .. } => g,
                 Kid::Content {
                     page: Some(page),
                     mcid,
@@ -450,16 +447,14 @@ impl TagTree {
                     }
                     g.link("OBJR", value, NodeId::Object(*o))
                 }
-                Kid::Object { obj: None, .. } => g,
             };
         }
         let mut extracted = String::new();
         self.collect_text(doc, ei, &mut extracted, TEXT_MAX);
         if !extracted.is_empty() {
             g = g.row("Text", text::ellipsize(&extracted, TEXT_MAX));
-            any = true;
         }
-        any.then_some(g)
+        (!g.rows.is_empty()).then_some(g)
     }
 
     fn structure_group(&self, ei: usize) -> PropGroup {

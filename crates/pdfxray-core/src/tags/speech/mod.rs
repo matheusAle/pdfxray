@@ -46,7 +46,8 @@ use super::table::HeaderRef;
 use super::{RoleClass, TagTree};
 use crate::{Document, NodeId, ObjRef, PageIx};
 
-/// Characters of painted text kept as the painted text of a substituted element.
+/// Reading budget for the painted text of a substituted element: reading stops once more than
+/// this many characters are in (see `TagTree::collect_text`).
 const PAINTED_MAX: usize = 2000;
 
 /// What replaced the text an element paints.

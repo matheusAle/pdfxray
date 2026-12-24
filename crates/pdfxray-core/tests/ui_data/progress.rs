@@ -150,3 +150,69 @@ fn opening_without_progress_gives_the_same_document() {
     assert_eq!(plain.coverage(0), reported.coverage(0));
     assert_eq!(plain.page_count(), reported.page_count());
 }
+
+#[test]
+fn a_file_without_pages_reports_an_empty_capture_start_and_end() {
+    // A catalog and an empty page tree: zero pages to capture.
+    let mut w = PdfWriter::new(PdfVersion::V1_7);
+    w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    w.object(2, "<< /Type /Pages /Kids [] /Count 0 >>");
+    w.finish_table(&Trailer::new(1)).unwrap();
+    let mut events = Vec::new();
+
+    let doc = Document::from_bytes_with_progress(
+        "empty.pdf",
+        w.into_output().unwrap().bytes,
+        &mut |stage, done, total| events.push((stage, done, total)),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+
+    let capture: Vec<Event> = events
+        .into_iter()
+        .filter(|(stage, ..)| *stage == OpenStage::CaptureContent)
+        .collect();
+    assert_eq!(
+        capture,
+        [
+            (OpenStage::CaptureContent, 0, 0),
+            (OpenStage::CaptureContent, 0, 0)
+        ]
+    );
+    // Smoke: nothing was captured.
+    assert_eq!((doc.page_count(), doc.op_total()), (0, 0));
+}
+
+#[test]
+fn opening_from_bytes_reports_the_same_stages_as_opening_the_file() {
+    // `minimal-one-page` from memory: one revision, five objects, one page, no structure tree.
+    let (_, from_file) = open_recording("minimal-one-page");
+    let mut events = Vec::new();
+
+    let doc = Document::from_bytes_with_progress(
+        "minimal-one-page.pdf",
+        std::fs::read(pdfxray_fixtures::pdf_path("minimal-one-page")).unwrap(),
+        &mut |stage, done, total| events.push((stage, done, total)),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+
+    assert_eq!(
+        events,
+        [
+            (OpenStage::ReadStructure, 0, 0),
+            (OpenStage::ReadStructure, 1, 1),
+            (OpenStage::IndexObjects, 0, 0),
+            (OpenStage::IndexObjects, 5, 5),
+            (OpenStage::ReadPageTree, 0, 0),
+            (OpenStage::ReadPageTree, 1, 1),
+            (OpenStage::CaptureContent, 0, 1),
+            (OpenStage::CaptureContent, 1, 1),
+            (OpenStage::BuildStructureTree, 0, 0),
+            (OpenStage::BuildStructureTree, 0, 0),
+        ]
+    );
+    // Smoke: opening the file reports exactly the same, and the document is the same one.
+    assert_eq!(events, from_file);
+    assert_eq!(doc.info().object_count, 5);
+}

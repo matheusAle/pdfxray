@@ -34,7 +34,7 @@ pub(super) const TABLE: &[(&str, &str)] = &[
     ),
     (
         "xref-entry-malformed",
-        "One line of the object table is not in the strict 20-byte layout. Readers usually understand it anyway.",
+        "One line of the object table is malformed: it is not in the strict 20-byte layout, or the next free object number it names is out of range. Readers usually understand it anyway.",
     ),
     (
         "xref-subsection-short",
@@ -381,17 +381,19 @@ pub(super) fn with_figures(code: &str, message: &str) -> Option<String> {
         }),
         "trailing-data" => nums.first().map(|n| {
             format!(
-                "{} byte{} follow the final %%EOF marker. Readers ignore them; they sometimes hide leftover data or a signature.",
+                "{} {} the final %%EOF marker. Readers ignore them; they sometimes hide leftover data or a signature.",
                 thousands(*n),
-                if *n == 1 { "" } else { "s" }
+                if *n == 1 { "byte follows" } else { "bytes follow" }
             )
         }),
         "trailer-size-inconsistent" => match nums.as_slice() {
-            [size, required] => Some(format!(
-                "The trailer says /Size is {} but objects go up to number {}. Strict readers may ignore the objects above it.",
-                thousands(*size),
-                thousands(required - 1)
-            )),
+            [size, required] => required.checked_sub(1).map(|highest| {
+                format!(
+                    "The trailer says /Size is {} but objects go up to number {}. Strict readers may ignore the objects above it.",
+                    thousands(*size),
+                    thousands(highest)
+                )
+            }),
             _ => None,
         },
         _ => None,
@@ -448,11 +450,22 @@ fn startxref(message: &str, nums: &[u64]) -> Option<String> {
 }
 
 /// The unsigned integers in `text`, in order.
+/// The non-negative integers in `text`, in order. A number after `-` is left out: no figure
+/// these explanations show is ever below zero, so a negative one gets the generic text.
 fn integers(text: &str) -> Vec<u64> {
-    text.split(|c: char| !c.is_ascii_digit())
-        .filter(|s| !s.is_empty())
-        .filter_map(|s| s.parse().ok())
-        .collect()
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(start) = rest.find(|c: char| c.is_ascii_digit()) {
+        let negative = rest[..start].ends_with('-');
+        let len = rest[start..]
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(rest.len() - start);
+        if !negative && let Ok(n) = rest[start..start + len].parse() {
+            out.push(n);
+        }
+        rest = &rest[start + len..];
+    }
+    out
 }
 
 /// `1204` as `1,204`.
@@ -495,6 +508,33 @@ mod tests {
             );
             assert!(text.ends_with('.'), "{code}: {text}");
         }
+    }
+
+    #[test]
+    fn a_negative_or_empty_trailer_size_gets_the_generic_text() {
+        // Raw's messages for `/Size -1` with nothing required, and `/Size -3` where 5 is needed:
+        // a negative size is not a figure, and there is no highest object below 0.
+        let explained = [
+            with_figures(
+                "trailer-size-inconsistent",
+                "trailer /Size is -1 but at least 0 is required",
+            ),
+            with_figures(
+                "trailer-size-inconsistent",
+                "trailer /Size is -3 but at least 5 is required",
+            ),
+        ];
+
+        let generic = generic("trailer-size-inconsistent").map(str::to_owned);
+        assert_eq!(explained, [generic.clone(), generic]);
+        // Smoke: a positive size keeps its figures.
+        assert_eq!(
+            with_figures("trailer-size-inconsistent", "trailer /Size is 3 but at least 5 is required"),
+            Some(
+                "The trailer says /Size is 3 but objects go up to number 4. Strict readers may ignore the objects above it."
+                    .to_owned()
+            )
+        );
     }
 
     #[test]

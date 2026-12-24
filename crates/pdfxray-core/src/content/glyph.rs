@@ -104,7 +104,7 @@ impl Document {
         let ts = &item.gstate.text;
         let owner = self.resources_owner(page, &data.cap, record);
         let font = self.font_facts(ts.font.as_deref(), owner, ts.font_ref);
-        let known = *char_code != 0 || matches!(data.cap.alignment, Alignment::Exact);
+        let known = code_known(*char_code, &data.cap.alignment);
 
         let to_page = Matrix::from(ts.tm).concat(&Matrix::from(item.gstate.ctm));
         let scale = to_page.a.hypot(to_page.b);
@@ -149,6 +149,12 @@ impl Document {
             font,
         })
     }
+}
+
+/// Whether capture read `char_code` from the string. A 0 is ambiguous only on a degraded page,
+/// where it stands for a glyph the engine drew that capture could not match to a code.
+pub(crate) fn code_known(char_code: u32, alignment: &Alignment) -> bool {
+    char_code != 0 || matches!(alignment, Alignment::Exact)
 }
 
 /// `value` as the bytes a string of `font` writes it with: the font's code width, or the fewest

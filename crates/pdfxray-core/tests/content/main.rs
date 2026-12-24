@@ -26,6 +26,7 @@ mod graphics_state;
 mod images;
 mod minimal_one_page;
 mod missing_nodes;
+mod one_off;
 mod support;
 mod tagged_simple;
 mod text_state;

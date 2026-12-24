@@ -95,3 +95,92 @@ impl Document {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use pdfxray_fixtures::writer::{PdfVersion, PdfWriter, Trailer};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+    use crate::validation::{Finding, Locator, RuleId, Status};
+
+    /// A failed check of an arbitrary rule, located by `locator`.
+    fn failed(locator: Locator) -> Finding {
+        Finding {
+            rule: RuleId {
+                specification: "ISO 14289-1:2014".to_owned(),
+                clause: "7.1".to_owned(),
+                test_number: 3,
+            },
+            description: "content is tagged".to_owned(),
+            status: Status::Failed,
+            context: String::new(),
+            locator,
+            error_message: None,
+            error_arguments: Vec::new(),
+            object: "SEContentItem".to_owned(),
+            tags: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_content_operator_is_found_by_its_index_in_the_page_stream_not_among_form_operators() {
+        // Page content `q /Fm0 Do Q 0 0 10 10 re f`; the form paints `0 0 5 5 re f`. In
+        // execution order the form's two operators run after the `Do`, so the page's own
+        // operator 3 (`re`) is the sixth operator executed, index 5.
+        let mut w = PdfWriter::new(PdfVersion::V1_7);
+        w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+        w.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        w.object(
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Fm0 5 0 R >> >> /Contents 4 0 R >>",
+        );
+        w.stream(4, "", b"q /Fm0 Do Q 0 0 10 10 re f");
+        w.stream(
+            5,
+            "/Type /XObject /Subtype /Form /BBox [0 0 100 100]",
+            b"0 0 5 5 re f",
+        );
+        w.finish_table(&Trailer::new(1)).unwrap();
+        let doc = Document::from_bytes("form.pdf", w.into_output().unwrap().bytes).unwrap();
+        let report = Report {
+            profile: "PDF/UA-1 validation profile".to_owned(),
+            compliant: false,
+            checks_passed: 0,
+            checks_failed: 2,
+            findings: vec![
+                failed(Locator::ContentOperator {
+                    page: 0,
+                    operator_index: 3,
+                }),
+                failed(Locator::ContentOperator {
+                    page: 0,
+                    operator_index: 9,
+                }),
+            ],
+            verapdf_version: None,
+            raw_xml: String::new(),
+        };
+
+        doc.set_validation(&report);
+
+        let targets: Vec<Option<NodeId>> = doc
+            .validation()
+            .unwrap()
+            .findings
+            .iter()
+            .map(|f| f.target.clone())
+            .collect();
+        // An index past the page's operators falls back to the page.
+        assert_eq!(
+            targets,
+            [Some(NodeId::Op { page: 0, ix: 5 }), Some(NodeId::Page(0))]
+        );
+        // Smoke: operator 5 is the page's `re`, the fourth operator of its own stream.
+        let op = &doc.captured(0).unwrap().ops[5];
+        assert_eq!(
+            (op.operator.as_str(), &op.stream, op.local_ix),
+            ("re", &StreamRef::PageContent { index: 0 }, 3)
+        );
+    }
+}

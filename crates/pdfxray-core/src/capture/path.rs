@@ -164,4 +164,113 @@ mod tests {
         path.clip();
         assert_eq!(path.end(Matrix::IDENTITY), Some(Rect::new(1.0, 1.0, 2.0, 2.0)));
     }
+
+    /// The clip box of `ops` applied to a fresh builder, rounded to 1e-6 so a curve extremum
+    /// computed by root finding compares as the exact value it approximates.
+    fn clip_of(ops: &[(&str, &[f64])]) -> Option<[f64; 4]> {
+        let mut path = PathBuilder::default();
+        for (operator, operands) in ops {
+            path.construct(operator, operands);
+        }
+        path.clip();
+        let round = |v: f64| (v * 1e6).round() / 1e6;
+        path.end(Matrix::IDENTITY)
+            .map(|r| [round(r.x0), round(r.y0), round(r.x1), round(r.y1)])
+    }
+
+    #[test]
+    fn v_starts_its_curve_at_the_point_m_l_or_h_left() {
+        // Every case ends with `9 15 0 15 v`: from the current point P the curve is
+        // (P, P, (9, 15), (0, 15)). With P = (0, 5) it is monotone in y and bulges right to
+        // x = 4 (27 t^2 (1 - t) peaks at t = 2/3); any other P gives another box.
+        let curve: &[f64] = &[9.0, 15.0, 0.0, 15.0];
+
+        let after_m = clip_of(&[("m", &[0.0, 5.0]), ("v", curve)]);
+        let after_l = clip_of(&[("m", &[0.0, 0.0]), ("l", &[0.0, 5.0]), ("v", curve)]);
+        // `h` returns to the subpath start (0, 5), not to the last point (-10, 5).
+        let after_h = clip_of(&[("m", &[0.0, 5.0]), ("l", &[-10.0, 5.0]), ("h", &[]), ("v", curve)]);
+
+        assert_eq!(
+            [after_m, after_l, after_h],
+            [
+                Some([0.0, 5.0, 4.0, 15.0]),
+                Some([0.0, 0.0, 4.0, 15.0]),
+                Some([-10.0, 5.0, 4.0, 15.0]),
+            ]
+        );
+        // Smoke: `h` on an empty path, or twice in a row, adds nothing.
+        assert_eq!(
+            clip_of(&[
+                ("h", &[]),
+                ("m", &[0.0, 5.0]),
+                ("h", &[]),
+                ("h", &[]),
+                ("v", curve)
+            ]),
+            Some([0.0, 5.0, 4.0, 15.0])
+        );
+    }
+
+    #[test]
+    fn curves_need_all_their_operands_and_a_current_point() {
+        // Before `m` there is no current point: full `c`, `v` and `y` are ignored. After it,
+        // short ones are ignored too; the closing `y` has exactly its four operands and runs
+        // straight to (30, 10).
+        let full: &[f64] = &[0.0, 0.0, 30.0, 10.0, 30.0, 10.0];
+        let short: &[f64] = &[50.0, 50.0];
+
+        let clip = clip_of(&[
+            ("c", full),
+            ("v", &full[2..]),
+            ("y", &full[2..]),
+            ("m", &[0.0, 0.0]),
+            ("c", short),
+            ("v", short),
+            ("y", short),
+            ("y", &[30.0, 10.0, 30.0, 10.0]),
+        ]);
+
+        assert_eq!(clip, Some([0.0, 0.0, 30.0, 10.0]));
+        // Smoke: a full `c` after `m` is a curve; its first control point is its first
+        // operand pair (0, 0), so this one is the straight line to (30, 10).
+        assert_eq!(
+            clip_of(&[("m", &[0.0, 0.0]), ("c", full)]),
+            Some([0.0, 0.0, 30.0, 10.0])
+        );
+    }
+
+    #[test]
+    fn ending_or_resetting_a_path_forgets_its_points() {
+        // A path ended by a painting operator (no `W`) leaves nothing behind for the next one.
+        let mut ended = PathBuilder::default();
+        ended.construct("m", &[10.0, 10.0]);
+        ended.construct("l", &[20.0, 20.0]);
+        let unclipped = ended.end(Matrix::IDENTITY);
+        ended.construct("re", &[50.0, 50.0, 10.0, 10.0]);
+        ended.clip();
+        let after_end = ended.end(Matrix::IDENTITY);
+        // A form starts from an empty path even when the invoker left one under construction:
+        // there is no current point, so a lone `l` is ignored.
+        let mut reset = PathBuilder::default();
+        reset.construct("re", &[0.0, 0.0, 5.0, 5.0]);
+        reset.reset();
+        reset.construct("l", &[9.0, 9.0]);
+        reset.construct("re", &[10.0, 10.0, 1.0, 1.0]);
+        reset.clip();
+        let after_reset = reset.end(Matrix::IDENTITY);
+
+        assert_eq!(
+            (unclipped, after_end, after_reset),
+            (
+                None,
+                Some(Rect::new(50.0, 50.0, 60.0, 60.0)),
+                Some(Rect::new(10.0, 10.0, 11.0, 11.0))
+            )
+        );
+        // Smoke: after `end` there is no current point, so a lone `l` is ignored.
+        ended.construct("l", &[99.0, 99.0]);
+        ended.construct("re", &[1.0, 1.0, 1.0, 1.0]);
+        ended.clip();
+        assert_eq!(ended.end(Matrix::IDENTITY), Some(Rect::new(1.0, 1.0, 2.0, 2.0)));
+    }
 }

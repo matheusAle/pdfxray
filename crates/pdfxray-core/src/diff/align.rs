@@ -790,4 +790,171 @@ mod tests {
         assert_eq!(r.matches.len() + r.removed.len(), a.len());
         assert_eq!(r.matches.len() + r.added.len(), b.len());
     }
+
+    /// `(a, b, rung, method)` per match: the whole of each match.
+    fn full(r: &Aligned) -> Vec<(usize, usize, usize, Method)> {
+        r.matches.iter().map(|m| (m.a, m.b, m.rung, m.method)).collect()
+    }
+
+    #[test]
+    fn a_bounded_gap_skips_a_first_and_matches_on_the_best_shared_rung() {
+        // A = 7 8 7 8, B = 8 7 8 7: no key is unique, so the whole range is one bounded gap. Its
+        // best alignment pairs A[1..] with B[..3] on their texts (rung 0); the first `7` of A and
+        // the last of B are then the only leftovers, unique among them, so they are moved.
+        let a = seq(&[7, 8, 7, 8]);
+        let b = seq(&[8, 7, 8, 7]);
+        let r = align(&a, &b);
+        assert_eq!(
+            full(&r),
+            vec![
+                (0, 3, 0, Method::Moved),
+                (1, 0, 0, Method::Bounded),
+                (2, 1, 0, Method::Bounded),
+                (3, 2, 0, Method::Bounded),
+            ]
+        );
+        assert_eq!(
+            (r.removed.clone(), r.added.clone(), r.unbounded_gaps),
+            (vec![], vec![], 0)
+        );
+        // Smoke: B with A is the mirror image.
+        assert_mirrored(&a, &b);
+    }
+
+    #[test]
+    fn in_a_bounded_gap_a_repeated_item_pairs_its_first_occurrence_with_the_only_partner() {
+        // A: text 1 twice. B: text 1 once, then text 2 twice. Nothing is unique on both sides;
+        // B's one `1` can pair once, and the tie goes to matching first.
+        let a = seq(&[1, 1]);
+        let b = seq(&[1, 2, 2]);
+        let r = align(&a, &b);
+        assert_eq!(full(&r), vec![(0, 0, 0, Method::Bounded)]);
+        assert_eq!((r.removed.clone(), r.added.clone()), (vec![1], vec![1, 2]));
+        // Smoke: B with A is the mirror image.
+        assert_mirrored(&a, &b);
+    }
+
+    #[test]
+    fn in_a_bounded_gap_one_text_match_outweighs_two_geometry_matches_it_crosses() {
+        // A: two items with text 5 (repeated, so no anchor), then two boxes keyed only on
+        // geometry 9. B: the two boxes, then one item with text 5. Pairing the text crosses
+        // both box pairs: weight 4 against 1 + 1.
+        let text: Keys = [None, Some(5), None, None];
+        let shape: Keys = [None, None, None, Some(9)];
+        let a = vec![text, text, shape, shape];
+        let b = vec![shape, shape, text];
+        let r = align(&a, &b);
+        assert_eq!(full(&r), vec![(0, 2, 1, Method::Bounded)]);
+        assert_eq!((r.removed.clone(), r.added.clone()), (vec![1, 2, 3], vec![0, 1]));
+        // Smoke: B with A is the mirror image.
+        assert_mirrored(&a, &b);
+    }
+
+    #[test]
+    fn a_gap_keyed_only_by_geometry_still_pairs_its_boxes() {
+        // A: two boxes with geometry 1. B: two boxes with geometry 2, then two with geometry 1.
+        // Every key repeats, so the gap is bounded; the best alignment skips B's first two.
+        let one: Keys = [None, None, None, Some(1)];
+        let two: Keys = [None, None, None, Some(2)];
+        let a = vec![one, one];
+        let b = vec![two, two, one, one];
+        let r = align(&a, &b);
+        assert_eq!(
+            full(&r),
+            vec![(0, 2, 3, Method::Bounded), (1, 3, 3, Method::Bounded)]
+        );
+        assert_eq!((r.removed.clone(), r.added.clone()), (vec![], vec![0, 1]));
+        // Smoke: B with A is the mirror image.
+        assert_mirrored(&a, &b);
+    }
+
+    #[test]
+    fn a_gap_of_exactly_max_cells_is_still_aligned_in_full() {
+        // 1024 × 1024 = MAX_CELLS cells, alternating keys shifted by one: A[1..] pairs with
+        // B[..1023], and the two `1`s left over are moved.
+        let side = MAX_CELLS.isqrt();
+        assert_eq!(side * side, MAX_CELLS);
+        let alternate = |n: usize, first: u128| -> Vec<Keys> {
+            (0..n)
+                .map(|i| t(if i % 2 == 0 { first } else { 3 - first }))
+                .collect()
+        };
+        let (a, b) = (alternate(side, 1), alternate(side, 2));
+        let r = align(&a, &b);
+        let mut want = vec![(0, side - 1, 0, Method::Moved)];
+        want.extend((1..side).map(|i| (i, i - 1, 0, Method::Bounded)));
+        assert_eq!(full(&r), want);
+        assert_eq!(
+            (r.removed.clone(), r.added.clone(), r.unbounded_gaps),
+            (vec![], vec![], 0)
+        );
+        // Smoke: one more item in B is one cell row too many.
+        let r = align(&a, &alternate(side + 1, 2));
+        assert_eq!((r.unbounded_gaps, r.matches.len()), (1, 0));
+    }
+
+    #[test]
+    fn the_move_pass_pairs_each_leftover_once() {
+        // x and y1 share their role-and-text key (10) and their text key (5); y2 shares only the
+        // text key. Once x is paired with y1 on rung 0, neither may be paired again on rung 1.
+        let x: Keys = [Some(10), Some(5), None, None];
+        let y1: Keys = x;
+        let y2: Keys = [Some(11), Some(5), None, None];
+        let moved = |a: usize, b: usize| Match {
+            a,
+            b,
+            rung: 0,
+            method: Method::Moved,
+        };
+        assert_eq!(move_pass(&[x], &[y1, y2], &[0], &[0, 1]), vec![moved(0, 0)]);
+        // Smoke: the same with the sides swapped.
+        assert_eq!(move_pass(&[y1, y2], &[x], &[0, 1], &[0]), vec![moved(0, 0)]);
+    }
+
+    #[test]
+    fn a_container_pairs_with_the_container_most_of_its_children_went_to() {
+        // A: container X (role 1) holding texts 1, 2, 3. B: container Y0 holding text 1, then
+        // container Y1 holding texts 2 and 3. The containers share no key; X's children vote
+        // once for Y0 and twice for Y1.
+        let container = |k: u128| -> Keys { [Some(k), Some(k), Some(k), None] };
+        let ka = vec![container(1000), t(1), t(2), t(3)];
+        let (pa, ra) = (vec![None, Some(0), Some(0), Some(0)], vec![1, 2, 2, 2]);
+        let kb = vec![container(2000), t(1), container(3000), t(2), t(3)];
+        let (pb, rb) = (vec![None, Some(0), None, Some(2), Some(2)], vec![1, 2, 1, 2, 2]);
+        let tree = |parent, role| Tree { parent, role };
+        let r = pair_parents(align(&ka, &kb), tree(&pa, &ra), tree(&pb, &rb));
+        assert_eq!(
+            full(&r),
+            vec![
+                (0, 2, RUNGS, Method::Children),
+                (1, 1, 0, Method::Anchor),
+                (2, 3, 0, Method::Anchor),
+                (3, 4, 0, Method::Anchor),
+            ]
+        );
+        assert_eq!((r.removed.clone(), r.added.clone()), (vec![], vec![0]));
+        // Smoke: B with A is the mirror image.
+        let back = pair_parents(align(&kb, &ka), tree(&pb, &rb), tree(&pa, &ra));
+        assert_eq!(mirror(back), r);
+    }
+
+    #[test]
+    fn a_parent_index_past_the_end_is_ignored() {
+        // A malformed tree: A's only item names item 1 as its parent, and there is none.
+        let aligned = align(&[t(1)], &[t(1)]);
+        let r = pair_parents(
+            aligned.clone(),
+            Tree {
+                parent: &[Some(1)],
+                role: &[2],
+            },
+            Tree {
+                parent: &[None],
+                role: &[2],
+            },
+        );
+        assert_eq!(r, aligned);
+        // Smoke: the item itself is paired.
+        assert_eq!(full(&r), vec![(0, 0, 0, Method::Anchor)]);
+    }
 }

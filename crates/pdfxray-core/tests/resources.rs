@@ -1001,3 +1001,449 @@ fn a_do_resolves_to_the_xobject_it_paints_in_the_resources_its_stream_reads() {
     assert_eq!(doc.xobject_of_op(0, 0), None);
     assert_eq!(doc.xobject_of_op(0, 999), None);
 }
+
+// ---- one-off documents for the edges of each category -------------------------------------------
+
+/// A one-page file: the page's `/Resources` hold `resources`, its content is `content`, `objects`
+/// writes the objects from 5 on, and the trailer is `trailer`.
+fn page_file(
+    resources: &str,
+    content: &str,
+    objects: impl FnOnce(&mut PdfWriter),
+    trailer: Trailer,
+) -> Document {
+    let mut w = PdfWriter::new(PdfVersion::V1_7);
+    w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    w.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    w.object(
+        3,
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R /Resources << {resources} >> >>"
+        ),
+    );
+    w.stream(4, "", content.as_bytes());
+    objects(&mut w);
+    w.finish_table(&trailer).unwrap();
+    Document::from_bytes("one-page.pdf", w.into_output().unwrap().bytes).unwrap()
+}
+
+fn one_page(resources: &str, content: &str, objects: impl FnOnce(&mut PdfWriter)) -> Document {
+    page_file(resources, content, objects, Trailer::new(1))
+}
+
+/// `(label, detail)` of the entries of `category` on page 1.
+fn page_entries(doc: &Document, category: &str) -> Vec<(String, String)> {
+    let tree = doc.tree(TreeKind::Resources);
+    find(&tree, &NodeId::Page(0))
+        .children
+        .iter()
+        .find(|g| g.label == category)
+        .unwrap_or_else(|| panic!("no {category} group"))
+        .children
+        .iter()
+        .map(|e| (e.label.clone(), e.detail.clone().unwrap_or_default()))
+        .collect()
+}
+
+/// `(key, value)` of every row of `group`.
+fn rows<'p>(p: &'p Props, group: &str) -> Vec<(&'p str, &'p str)> {
+    p.groups
+        .iter()
+        .find(|g| g.name == group)
+        .unwrap_or_else(|| panic!("no {group} group"))
+        .rows
+        .iter()
+        .map(|r| (r.key.as_str(), r.value.as_str()))
+        .collect()
+}
+
+fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
+    list.iter()
+        .map(|(a, b)| ((*a).to_owned(), (*b).to_owned()))
+        .collect()
+}
+
+/// `[/Indexed 5 0 R 0 <00>]`, whose base is itself, taken apart five levels deep.
+const SELF_INDEXED: &str = "Indexed (Base=Indexed (Base=Indexed (Base=Indexed (Base=Indexed (Base=…, \
+                            HiVal=0), HiVal=0), HiVal=0), HiVal=0), HiVal=0)";
+/// The same, from one level down: what the "Base" row of the space shows.
+const SELF_INDEXED_BASE: &str = "Indexed (Base=Indexed (Base=Indexed (Base=Indexed (Base=…, HiVal=0), \
+                                 HiVal=0), HiVal=0), HiVal=0)";
+/// `[/ICCBased 7 0 R]` whose profile's `/Alternate` is that same array, five levels deep.
+const SELF_ICC: &str = "ICCBased (N=1, Alternate=ICCBased (N=1, Alternate=ICCBased (N=1, \
+                        Alternate=ICCBased (N=1, Alternate=ICCBased (N=1, Alternate=…)))))";
+
+/// Page resources `/CSI` (object 5, an `/Indexed` space based on itself), `/CSC` (object 6, an
+/// `/ICCBased` space whose profile, object 7, names object 6 as its alternate), `/Im1` (a 1 x 1
+/// image in `/CSI`) and `/Sh1` (an axial shading in `/CSI`); the content uses none of them.
+fn self_naming_spaces() -> Document {
+    one_page(
+        "/ColorSpace << /CSI 5 0 R /CSC 6 0 R >> /XObject << /Im1 8 0 R >> /Shading << /Sh1 9 0 R >>",
+        "",
+        |w| {
+            w.object(5, "[/Indexed 5 0 R 0 <00>]");
+            w.object(6, "[/ICCBased 7 0 R]");
+            w.stream(7, "/N 1 /Alternate 6 0 R", b"stub profile");
+            w.stream(
+                8,
+                "/Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace 5 0 R",
+                &[0],
+            );
+            w.object(
+                9,
+                "<< /ShadingType 2 /ColorSpace 5 0 R /Coords [0 0 10 0] \
+                 /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [0] /N 1 >> >>",
+            );
+        },
+    )
+}
+
+#[test]
+fn colour_spaces_that_name_themselves_are_summarised_five_levels_deep() {
+    let doc = self_naming_spaces();
+
+    assert_eq!(
+        page_entries(&doc, "ColorSpace"),
+        pairs(&[("/CSI", SELF_INDEXED), ("/CSC", SELF_ICC)])
+    );
+    assert_eq!(
+        page_entries(&doc, "XObject"),
+        pairs(&[("/Im1", &format!("1×1, 8 bpc, {SELF_INDEXED}"))])
+    );
+    assert_eq!(
+        page_entries(&doc, "Shading"),
+        pairs(&[("/Sh1", &format!("axial (type 2), {SELF_INDEXED}"))])
+    );
+    // Smoke: nothing selects them.
+    let tree = doc.tree(TreeKind::Resources);
+    assert_eq!(
+        unused_names(find(&tree, &NodeId::Page(0)), "ColorSpace"),
+        ["/CSI", "/CSC"]
+    );
+}
+
+#[test]
+fn colour_spaces_that_name_themselves_are_described_five_levels_deep() {
+    let doc = self_naming_spaces();
+
+    let space = props(&doc, &res(3, ResKind::ColorSpace, "CSI"));
+    let image = props(&doc, &res(3, ResKind::XObject, "Im1"));
+    let shading = props(&doc, &res(3, ResKind::Shading, "Sh1"));
+
+    assert_eq!(
+        rows(&space, "Color space"),
+        [
+            ("Family", "Indexed"),
+            ("Components", "1"),
+            ("Base", SELF_INDEXED_BASE),
+            ("HiVal", "0")
+        ]
+    );
+    assert_eq!(
+        rows(&image, "Image"),
+        [
+            ("Width", "1"),
+            ("Height", "1"),
+            ("BitsPerComponent", "8"),
+            ("ColorSpace", SELF_INDEXED),
+            ("Components", "1"),
+            ("ImageMask", "no"),
+            ("SMask", "no"),
+            ("Encoded size", "1 bytes"),
+            ("Decoded size", "1 bytes")
+        ]
+    );
+    assert_eq!(
+        rows(&shading, "Shading"),
+        [
+            ("ShadingType", "2 (axial)"),
+            ("ColorSpace", SELF_INDEXED),
+            ("Coords", "[0 0 10 0]"),
+            ("Function", "type 2")
+        ]
+    );
+    // Smoke: the ICC-based space reads its profile's component count.
+    let icc = props(&doc, &res(3, ResKind::ColorSpace, "CSC"));
+    assert_eq!(
+        rows(&icc, "Color space"),
+        [
+            ("Family", "ICCBased"),
+            ("Components", "1"),
+            ("N", "1"),
+            (
+                "Alternate",
+                "ICCBased (N=1, Alternate=ICCBased (N=1, Alternate=ICCBased (N=1, \
+                 Alternate=ICCBased (N=1, Alternate=…))))"
+            )
+        ]
+    );
+}
+
+/// Page resources that leave out optional entries: a Type 3 font without `/CharProcs`, a
+/// TrueType font with `/FirstChar` but no `/Widths` and an encoding without `/Differences`, a
+/// Type 0 font whose descendant's `/CIDSystemInfo` has no `/Supplement`, a pattern colour space
+/// over RGB, plain grey, an uncoloured tiling pattern and a function-based shading.
+fn sparse_resources() -> Document {
+    one_page(
+        "/Font << /T3 5 0 R /FC 6 0 R /F0 7 0 R >> /ColorSpace << /CSP [/Pattern /DeviceRGB] /CSG /DeviceGray >> \
+         /Pattern << /PU 9 0 R >> /Shading << /SF 10 0 R >>",
+        "",
+        |w| {
+            w.object(
+                5,
+                "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] \
+                 /Encoding << /Differences [] >> >>",
+            );
+            w.object(
+                6,
+                "<< /Type /Font /Subtype /TrueType /BaseFont /Georgia /FirstChar 65 \
+                 /Encoding << /BaseEncoding /WinAnsiEncoding >> >>",
+            );
+            w.object(
+                7,
+                "<< /Type /Font /Subtype /Type0 /BaseFont /Ming /Encoding /Identity-H /DescendantFonts [8 0 R] >>",
+            );
+            w.object(
+                8,
+                "<< /Type /Font /Subtype /CIDFontType0 /BaseFont /Ming \
+                 /CIDSystemInfo << /Registry (Adobe) /Ordering (CNS1) >> >>",
+            );
+            w.stream(
+                9,
+                "/Type /Pattern /PatternType 1 /PaintType 2 /TilingType 1 /BBox [0 0 10 10] /XStep 10 /YStep 10",
+                b"0 0 5 5 re f",
+            );
+            w.object(
+                10,
+                "<< /ShadingType 1 /ColorSpace /DeviceGray \
+                 /Function << /FunctionType 2 /Domain [0 1] /C0 [0] /C1 [1] /N 1 >> >>",
+            );
+        },
+    )
+}
+
+#[test]
+fn sparse_resources_are_summarised_by_what_they_hold() {
+    let doc = sparse_resources();
+
+    assert_eq!(
+        page_entries(&doc, "Font"),
+        pairs(&[
+            ("/T3", "Type3, 0 glyphs"),
+            ("/FC", "TrueType Georgia, not embedded"),
+            ("/F0", "Type0 Ming, not embedded"),
+        ])
+    );
+    assert_eq!(
+        page_entries(&doc, "ColorSpace"),
+        pairs(&[("/CSP", "Pattern (Underlying=DeviceRGB)"), ("/CSG", "DeviceGray")])
+    );
+    assert_eq!(
+        page_entries(&doc, "Pattern"),
+        pairs(&[("/PU", "Tiling, uncoloured")])
+    );
+    assert_eq!(
+        page_entries(&doc, "Shading"),
+        pairs(&[("/SF", "function-based (type 1), DeviceGray")])
+    );
+    // Smoke: the categories the page does not name are absent.
+    let tree = doc.tree(TreeKind::Resources);
+    assert_eq!(
+        labels(find(&tree, &NodeId::Page(0))),
+        ["Font", "ColorSpace", "Pattern", "Shading"]
+    );
+}
+
+#[test]
+fn sparse_resources_are_described_by_what_they_hold() {
+    let doc = sparse_resources();
+
+    let truetype = props(&doc, &res(3, ResKind::Font, "FC"));
+    let type0 = props(&doc, &res(3, ResKind::Font, "F0"));
+    let pattern = props(&doc, &res(3, ResKind::Pattern, "PU"));
+    let grey = props(&doc, &res(3, ResKind::ColorSpace, "CSG"));
+
+    assert_eq!(
+        rows(&truetype, "Font"),
+        [
+            ("Subtype", "TrueType"),
+            ("BaseFont", "Georgia"),
+            (
+                "Encoding",
+                "dictionary (BaseEncoding /WinAnsiEncoding, 0 differences)"
+            ),
+            ("Embedded", "no"),
+            ("Subset", "no"),
+            ("ToUnicode", "no"),
+            ("FirstChar", "65"),
+            ("Warning", "font program is not embedded"),
+            (
+                "Warning",
+                "no /ToUnicode map: text extraction depends on the encoding alone"
+            )
+        ]
+    );
+    assert_eq!(
+        rows(&type0, "Descendant font"),
+        [
+            ("Object", "8 0 R"),
+            ("Subtype", "CIDFontType0"),
+            ("BaseFont", "Ming"),
+            ("CIDSystemInfo", "Adobe-CNS1-0")
+        ]
+    );
+    assert_eq!(
+        rows(&pattern, "Pattern"),
+        [
+            ("PatternType", "1 (tiling)"),
+            ("PaintType", "2 (uncoloured)"),
+            ("TilingType", "1"),
+            ("BBox", "[0 0 10 10]"),
+            ("XStep", "10"),
+            ("YStep", "10")
+        ]
+    );
+    assert_eq!(
+        rows(&grey, "Color space"),
+        [("Family", "DeviceGray"), ("Components", "1")]
+    );
+    // Smoke: the pattern space has no component count of its own.
+    let over_rgb = props(&doc, &res(3, ResKind::ColorSpace, "CSP"));
+    assert_eq!(
+        rows(&over_rgb, "Color space"),
+        [("Family", "Pattern"), ("Underlying", "DeviceRGB")]
+    );
+}
+
+/// A page selecting `/F1` (Helvetica) with `uses` operators `/F1 12 Tf`, numbered 0 on.
+fn font_selected(uses: usize) -> Document {
+    one_page("/Font << /F1 5 0 R >>", &"/F1 12 Tf\n".repeat(uses), |w| {
+        w.object(5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    })
+}
+
+/// The "Usage" rows a resource selected by operators `ops` (all `/F1 12 Tf`) shows.
+fn usage_rows(count: usize, ops: std::ops::Range<usize>) -> Vec<(String, String)> {
+    std::iter::once(("Count".to_owned(), count.to_string()))
+        .chain(ops.map(|ix| ("Tf".to_owned(), format!("/F1 12 (page 1, op {ix})"))))
+        .collect()
+}
+
+#[test]
+fn the_usage_group_links_up_to_fifty_operators_then_counts_the_rest() {
+    let fifty = font_selected(50);
+    let fifty_one = font_selected(51);
+
+    let owned = |p: &Props| -> Vec<(String, String)> {
+        rows(p, "Usage")
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect()
+    };
+
+    assert_eq!(
+        owned(&props(&fifty, &res(3, ResKind::Font, "F1"))),
+        usage_rows(50, 0..50)
+    );
+    // Smoke: the fifty-first is counted, not linked.
+    let mut more = usage_rows(51, 0..50);
+    more.push(("More".to_owned(), "1 more operators".to_owned()));
+    assert_eq!(owned(&props(&fifty_one, &res(3, ResKind::Font, "F1"))), more);
+}
+
+/// A page painting `/Fm1`, a form with its own `/Resources` whose content selects its `/F1`.
+fn form_with_own_font(trailer: Trailer) -> Document {
+    page_file(
+        "/XObject << /Fm1 5 0 R >>",
+        "/Fm1 Do",
+        |w| {
+            w.stream(
+                5,
+                "/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources << /Font << /F1 6 0 R >> >>",
+                b"BT /F1 12 Tf ET",
+            );
+            w.object(6, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+            w.object(
+                7,
+                format!(
+                    "<< /Filter /Standard /V 1 /R 2 /O <{}> /U <{}> /P -44 >>",
+                    "AB".repeat(32),
+                    "CD".repeat(32)
+                ),
+            );
+        },
+        trailer,
+    )
+}
+
+#[test]
+fn an_encrypted_file_claims_no_usage_for_the_resources_of_its_forms() {
+    // The engine does not open encrypted files, so no page content is captured.
+    let doc = form_with_own_font(Trailer::new(1).encrypt(7));
+    let tree = doc.tree(TreeKind::Resources);
+
+    let entry = find(&tree, &res(5, ResKind::Font, "F1"));
+
+    assert_eq!(
+        (entry.detail.as_deref(), entry.badges.clone()),
+        (Some("Type1 Helvetica, not embedded"), vec![])
+    );
+    assert_eq!(
+        props(&doc, &res(5, ResKind::Font, "F1")).get("Usage", "Count"),
+        Some("unknown (the content of this owner was not interpreted)")
+    );
+    // Smoke: the same file without encryption counts the form's one use.
+    let open = form_with_own_font(Trailer::new(1));
+    let open_tree = open.tree(TreeKind::Resources);
+    assert_eq!(
+        find(&open_tree, &res(5, ResKind::Font, "F1")).detail.as_deref(),
+        Some("Type1 Helvetica, not embedded · 1 use")
+    );
+}
+
+#[test]
+fn a_widths_span_too_large_for_an_integer_gives_no_count_warning() {
+    // /F1: /FirstChar 0 /LastChar 9223372036854775807 (i64::MAX) and one width; the span, one more
+    // than i64::MAX, cannot be represented, so no count is compared. /F2: /FirstChar 0
+    // /LastChar 2 and one width, a span of 3.
+    let doc = one_page("/Font << /F1 5 0 R /F2 6 0 R >>", "", |w| {
+        w.object(
+            5,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica \
+             /FirstChar 0 /LastChar 9223372036854775807 /Widths [1] >>",
+        );
+        w.object(
+            6,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 0 /LastChar 2 /Widths [1] >>",
+        );
+    });
+
+    let huge = props(&doc, &res(3, ResKind::Font, "F1"));
+
+    assert_eq!(
+        rows(&huge, "Font"),
+        [
+            ("Subtype", "Type1"),
+            ("BaseFont", "Helvetica"),
+            ("Embedded", "no"),
+            ("Subset", "no"),
+            ("ToUnicode", "no"),
+            ("Widths", "1 entries, FirstChar 0, LastChar 9223372036854775807"),
+            ("Warning", "font program is not embedded"),
+            (
+                "Warning",
+                "no /ToUnicode map: text extraction depends on the encoding alone"
+            )
+        ]
+    );
+    // Smoke: a span that fits is compared with the table.
+    let short = props(&doc, &res(3, ResKind::Font, "F2"));
+    assert_eq!(
+        all(&short, "Font", "Warning"),
+        [
+            "font program is not embedded",
+            "no /ToUnicode map: text extraction depends on the encoding alone",
+            "/Widths has 1 entries but FirstChar 0..LastChar 2 spans 3"
+        ]
+    );
+}

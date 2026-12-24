@@ -201,3 +201,24 @@ impl Builder<'_> {
 fn is_numbered_heading(standard: &str) -> bool {
     standard.len() > 1 && standard.starts_with('H') && standard[1..].bytes().all(|b| b.is_ascii_digit())
 }
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn only_an_h_followed_by_digits_is_a_numbered_heading() {
+        let roles = ["H1", "H12", "H", "Hx", "H1a", "P", "Sect", "1", ""];
+
+        let numbered: Vec<bool> = roles.iter().map(|r| is_numbered_heading(r)).collect();
+
+        assert_eq!(
+            numbered,
+            [true, true, false, false, false, false, false, false, false]
+        );
+        // Smoke: a deep level is one too.
+        assert!(is_numbered_heading("H9"));
+    }
+}

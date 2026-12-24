@@ -617,3 +617,177 @@ fn a_marked_content_sequence_has_the_class_of_the_element_that_owns_it() {
         .clone();
     assert_eq!(doc.role_class(&heading), doc.mcid_role_class(0, 0));
 }
+
+// ---- boxes drawn as rectangles ------------------------------------------------------------------
+
+/// One page (300 by 400) whose structure tree root holds `items` as elements 7, 8, …, each of
+/// `role` owning one MCID that fills `[x0, y0, x1, y1]`.
+fn rect_doc(items: &[(&str, [f64; 4])]) -> Document {
+    let mut content = String::new();
+    let mut kids = String::new();
+    let mut owners = String::new();
+    for (mcid, (role, [x0, y0, x1, y1])) in items.iter().enumerate() {
+        let _ = writeln!(
+            content,
+            "/{role} << /MCID {mcid} >> BDC {x0} {y0} {} {} re f EMC",
+            x1 - x0,
+            y1 - y0
+        );
+        let _ = write!(kids, "{} 0 R ", 7 + mcid);
+        let _ = write!(owners, "{} 0 R ", 7 + mcid);
+    }
+    let mut w = PdfWriter::new(PdfVersion::V1_7);
+    w.object(
+        1,
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << /Marked true >> >>",
+    );
+    w.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    w.object(
+        3,
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /StructParents 0 /Contents 4 0 R >>",
+    );
+    w.stream(4, "", content.as_bytes());
+    w.object(
+        6,
+        format!("<< /Type /StructTreeRoot /K [{kids}] /ParentTree << /Nums [0 [{owners}]] >> >>"),
+    );
+    for (i, (role, _)) in items.iter().enumerate() {
+        w.object(
+            7 + u32::try_from(i).unwrap(),
+            format!("<< /Type /StructElem /S /{role} /P 6 0 R /Pg 3 0 R /K {i} >>"),
+        );
+    }
+    w.finish_table(&Trailer::new(1)).unwrap();
+    Document::from_bytes("rects.pdf", w.into_output().unwrap().bytes).unwrap()
+}
+
+#[test]
+fn a_note_that_opens_the_page_is_an_ordinary_first_step() {
+    // A Note at the top of the page, then a paragraph below it.
+    let doc = rect_doc(&[
+        ("Note", [40.0, 380.0, 200.0, 390.0]),
+        ("P", [40.0, 340.0, 200.0, 352.0]),
+    ]);
+
+    let order = doc.reading_order(0, ReadingOrderSource::Structure);
+
+    assert_eq!(ids(&order), [elem(7), elem(8)]);
+    assert_eq!(kinds(&order), [StepKind::First, StepKind::Forward]);
+    // Smoke.
+    assert_eq!(order.backtracks, 0);
+}
+
+#[test]
+fn a_return_from_a_note_may_rise_exactly_the_tolerance_above_the_anchor() {
+    // Paragraph 7 (top 292, 12 pt high), a Note at the page bottom, then paragraph 9 whose top
+    // is 9 pt above the anchor's: three quarters of the 12 pt line, the tolerance itself.
+    let doc = |return_top: f64| {
+        rect_doc(&[
+            ("P", [40.0, 280.0, 200.0, 292.0]),
+            ("Note", [40.0, 50.0, 200.0, 60.0]),
+            ("P", [40.0, return_top - 12.0, 200.0, return_top]),
+        ])
+    };
+
+    let exact = doc(301.0).reading_order(0, ReadingOrderSource::Structure);
+    let above = doc(302.0).reading_order(0, ReadingOrderSource::Structure);
+
+    assert_eq!(
+        kinds(&exact),
+        [StepKind::First, StepKind::Detour, StepKind::Detour]
+    );
+    assert_eq!(exact.steps[2].rect, Rect::new(40.0, 289.0, 200.0, 301.0));
+    assert_eq!(exact.backtracks, 0);
+    // Smoke: one point higher it is no return but a climb back up the page.
+    assert_eq!(
+        kinds(&above),
+        [StepKind::First, StepKind::Forward, StepKind::Backtrack]
+    );
+    assert_eq!(above.backtracks, 1);
+}
+
+#[test]
+fn a_link_that_only_references_an_annotation_takes_its_step_at_the_annotation() {
+    // Link 7 holds an OBJR for annotation 21 (/Rect [10 10 50 30]) on page 0; P 8 paints MCID 0.
+    let mut w = PdfWriter::new(PdfVersion::V1_7);
+    w.object(
+        1,
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << /Marked true >> >>",
+    );
+    w.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    w.object(
+        3,
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /StructParents 0 /Annots [21 0 R] \
+         /Contents 4 0 R >>",
+    );
+    w.stream(4, "", b"/P << /MCID 0 >> BDC 40 300 160 12 re f EMC");
+    w.object(
+        6,
+        "<< /Type /StructTreeRoot /K [8 0 R 7 0 R] /ParentTree << /Nums [0 [8 0 R] 1 7 0 R] >> >>",
+    );
+    w.object(
+        7,
+        "<< /Type /StructElem /S /Link /P 6 0 R /Pg 3 0 R /K [<< /Type /OBJR /Obj 21 0 R >>] >>",
+    );
+    w.object(8, "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K 0 >>");
+    w.object(
+        21,
+        "<< /Type /Annot /Subtype /Link /Rect [10 10 50 30] /P 3 0 R /StructParent 1 >>",
+    );
+    w.finish_table(&Trailer::new(1)).unwrap();
+    let doc = Document::from_bytes("link.pdf", w.into_output().unwrap().bytes).unwrap();
+
+    let order = doc.reading_order(0, ReadingOrderSource::Structure);
+
+    assert_eq!(
+        order
+            .steps
+            .iter()
+            .map(|s| (s.id.clone(), s.role.as_str(), s.class, s.rect, s.kind))
+            .collect::<Vec<_>>(),
+        [
+            (
+                elem(8),
+                "P",
+                RoleClass::Paragraph,
+                Rect::new(40.0, 300.0, 200.0, 312.0),
+                StepKind::First
+            ),
+            (
+                elem(7),
+                "Link",
+                RoleClass::Link,
+                Rect::new(10.0, 10.0, 50.0, 30.0),
+                StepKind::Forward
+            ),
+        ]
+    );
+    // Smoke: the page raises no diagnostic.
+    assert_eq!(doc.info().diagnostics.len(), 0);
+}
+
+#[test]
+fn a_preview_cut_where_one_child_ends_still_ends_in_an_ellipsis() {
+    // Document 7 holds "Quarterly report" (16 characters, element 8), then more paragraphs.
+    let doc = fixture("reading-order");
+
+    // 16 characters end exactly with the heading; the text goes on, so the preview is cut.
+    assert_eq!(
+        doc.text_preview(&elem(7), 16).as_deref(),
+        Some("Quarterly repor…")
+    );
+    // Smoke: the heading alone fits in 16 characters.
+    assert_eq!(
+        doc.text_preview(&elem(8), 16).as_deref(),
+        Some("Quarterly report")
+    );
+}
+
+#[test]
+fn a_one_character_preview_of_longer_text_is_the_ellipsis() {
+    let doc = fixture("reading-order");
+
+    assert_eq!(doc.text_preview(&elem(8), 1).as_deref(), Some("…"));
+    // Smoke: two characters keep one letter.
+    assert_eq!(doc.text_preview(&elem(8), 2).as_deref(), Some("Q…"));
+}

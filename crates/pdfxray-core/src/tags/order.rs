@@ -622,6 +622,19 @@ mod tests {
     }
 
     #[test]
+    fn a_rise_of_exactly_the_tolerance_is_still_the_same_line() {
+        let text = line(300.0, 12.0);
+        let dot = line(100.0, 1.0);
+
+        // 9 pt is three quarters of the 12 pt line; 2 pt is the floor for a 1 pt box.
+        assert_eq!(goes_back_up(text, line(309.0, 12.0)), false);
+        assert_eq!(goes_back_up(dot, line(102.0, 1.0)), false);
+        // Smoke: half a point more is a climb.
+        assert_eq!(goes_back_up(text, line(309.5, 12.0)), true);
+        assert_eq!(goes_back_up(dot, line(102.5, 1.0)), true);
+    }
+
+    #[test]
     fn tiny_boxes_use_the_two_point_floor() {
         let dot = line(100.0, 1.0);
 

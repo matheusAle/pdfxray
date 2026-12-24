@@ -99,6 +99,10 @@ mod tests {
         let r = Rect::new(0.0, 0.0, 10.0, 10.0);
 
         assert!(r.contains(Point::new(10.0, 0.0)));
+        assert!(
+            r.contains(Point::new(0.0, 10.0)),
+            "the left and top edges count too"
+        );
         assert!(!r.contains(Point::new(10.1, 5.0)));
         assert!(r.contains_rect(&Rect::new(1.0, 1.0, 10.0, 10.0)));
         assert!(!r.contains_rect(&Rect::new(-1.0, 1.0, 5.0, 5.0)));
@@ -110,6 +114,10 @@ mod tests {
 
         assert!(r.intersects(&Rect::new(10.0, 10.0, 20.0, 20.0)));
         assert!(r.intersects(&Rect::new(-5.0, 2.0, 5.0, 3.0)));
+        assert!(
+            r.intersects(&Rect::new(-10.0, -10.0, 0.0, 0.0)),
+            "touching the bottom-left corner from outside"
+        );
         assert!(!r.intersects(&Rect::new(10.1, 0.0, 20.0, 10.0)));
         assert!(!r.intersects(&Rect::new(0.0, -3.0, 10.0, -0.5)));
         // Smoke: a rectangle inside another meets it, both ways round.

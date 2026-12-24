@@ -312,3 +312,123 @@ fn findings_are_compared_only_between_two_runs_of_one_profile() {
     // Smoke: the core diagnostics are compared whatever the runs.
     assert_eq!(again.core, p.diagnostics.core);
 }
+
+#[test]
+fn a_diagnostics_diff_with_findings_on_one_side_only_is_changed() {
+    // drop-alt introduces one finding and fixes none; seen from B, it fixes one.
+    let (a, b) = open("drop-alt");
+    let (ab, ba) = (diff::pair(&a, &b).diagnostics, diff::pair(&b, &a).diagnostics);
+    assert_eq!(
+        (
+            ab.core.fixed.len(),
+            ab.core.introduced.len(),
+            ba.core.fixed.len(),
+            ba.core.introduced.len()
+        ),
+        (0, 1, 1, 0)
+    );
+    assert_eq!(
+        [
+            ab.core.is_unchanged(),
+            ab.is_unchanged(),
+            ba.core.is_unchanged(),
+            ba.is_unchanged()
+        ],
+        [false; 4]
+    );
+    // Smoke: a renumbered file changes no finding.
+    let (a, b) = open("renumber-objects");
+    let same = diff::pair(&a, &b).diagnostics;
+    assert_eq!([same.core.is_unchanged(), same.is_unchanged()], [true; 2]);
+}
+
+#[test]
+fn findings_of_one_side_are_placed_on_its_element_and_on_its_first_page() {
+    // renumber-objects: the chart element and page 0 have other object numbers in B. A's run
+    // finds something on each; B's run finds nothing.
+    let facts = pairs::pair_mutation("renumber-objects");
+    let Some(Mutation::Renumbered { objects, .. }) = facts.mutations.first() else {
+        panic!("renumber-objects renumbers");
+    };
+    let chart = objects.iter().find(|o| o.label == "el.chart").unwrap();
+    let (page_a, page_b) = (facts.a.page_objects[0], facts.b.page_objects[0]);
+    assert!(chart.a != chart.b && page_a != page_b, "the numbers differ");
+    let (a, b) = open("renumber-objects");
+    let findings = |chart: u32, page: u32| {
+        vec![
+            finding(
+                "ISO 14289-1:2014 7.3-1",
+                Locator::StructElem {
+                    obj: Some((chart, 0)),
+                    path: vec![0, 4],
+                },
+            ),
+            finding(
+                "ISO 14289-1:2014 7.18.1-2",
+                Locator::Object {
+                    num: page,
+                    generation: 0,
+                },
+            ),
+        ]
+    };
+    a.set_validation(&report(UA1, findings(chart.a, page_a)));
+    b.set_validation(&report(UA1, vec![]));
+    let p = diff::pair(&a, &b);
+    let f = compared(&p);
+    let on_chart = element_anchor(&p, id(Some(chart.a)), id(Some(chart.b)));
+    let on_page = Anchor::Page {
+        a: Some(0),
+        b: Some(0),
+    };
+    assert_eq!(
+        shape(&f.fixed),
+        vec![
+            ("ISO 14289-1:2014 7.3-1", None, &on_chart),
+            ("ISO 14289-1:2014 7.18.1-2", None, &on_page),
+        ]
+    );
+    assert_eq!((f.introduced.clone(), f.unchanged), (vec![], 0));
+    // Smoke: B finding the same on its own numbers leaves both unchanged.
+    b.set_validation(&report(UA1, findings(chart.b, page_b)));
+    let again = diff::diagnostics(&a, &b, &p);
+    assert_eq!(
+        again.validation,
+        ValidationDiff::Compared(FindingsDiff {
+            unchanged: 2,
+            ..FindingsDiff::default()
+        })
+    );
+}
+
+#[test]
+fn a_finding_on_a_page_after_an_inserted_one_is_placed_on_the_page_pair() {
+    // insert-page: A's page 1 corresponds to B's page 2. A's run finds something on it.
+    let facts = pairs::pair_mutation("insert-page");
+    let Some(Mutation::PageInserted { index, .. }) = facts.mutations.first() else {
+        panic!("insert-page inserts a page");
+    };
+    assert_eq!(*index, 1);
+    let (a, b) = open("insert-page");
+    let on_page = |index: u32| finding("ISO 14289-1:2014 7.18.1-2", Locator::Page { index });
+    a.set_validation(&report(UA1, vec![on_page(1)]));
+    b.set_validation(&report(UA1, vec![]));
+    let p = diff::pair(&a, &b);
+    let pair = Anchor::Page {
+        a: Some(1),
+        b: Some(2),
+    };
+    assert_eq!(
+        shape(&compared(&p).fixed),
+        vec![("ISO 14289-1:2014 7.18.1-2", None, &pair)]
+    );
+    // Smoke: B finding it on its page 2 is the same finding.
+    b.set_validation(&report(UA1, vec![on_page(2)]));
+    assert_eq!(
+        diff::diagnostics(&a, &b, &p).validation,
+        ValidationDiff::Compared(FindingsDiff {
+            unchanged: 1,
+            ..FindingsDiff::default()
+        })
+    );
+}

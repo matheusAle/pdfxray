@@ -128,4 +128,42 @@ mod tests {
         assert_eq!(truncate(&long).chars().count(), VALUE_PREVIEW + 1);
         assert_eq!(truncate("short"), "short");
     }
+
+    fn parsed(source: &str) -> Object {
+        pdfxray_raw::parse_object(source.as_bytes(), 0)
+            .0
+            .unwrap_or_else(|| panic!("{source} does not parse"))
+            .value
+    }
+
+    #[test]
+    fn a_value_of_exactly_the_preview_length_is_not_cut() {
+        let full = "x".repeat(VALUE_PREVIEW);
+
+        assert_eq!(truncate(&full), full);
+        // Smoke: one character more is cut after the preview length.
+        assert_eq!(truncate(&format!("{full}y")), format!("{full}…"));
+    }
+
+    #[test]
+    fn arrays_show_twelve_items_before_the_ellipsis() {
+        let twelve = parsed("[1 2 3 4 5 6 7 8 9 10 11 12]");
+        let thirteen = parsed("[1 2 3 4 5 6 7 8 9 10 11 12 13]");
+
+        assert_eq!(show(&twelve), "[1 2 3 4 5 6 7 8 9 10 11 12]");
+        // Smoke: the thirteenth is left out.
+        assert_eq!(show(&thirteen), "[1 2 3 4 5 6 7 8 9 10 11 12 …]");
+    }
+
+    #[test]
+    fn dictionary_entries_leave_out_the_type() {
+        let group = parsed("<< /Type /Group /S /Transparency /CS /DeviceRGB >>");
+        let only_type = parsed("<< /Type /Group >>");
+
+        let entries = |o: &Object| show_dict_entries(o.as_dict().unwrap_or_else(|| panic!("{o:?}")));
+
+        assert_eq!(entries(&group), "/S /Transparency, /CS /DeviceRGB");
+        // Smoke: a dictionary with only a type has nothing to show.
+        assert_eq!(entries(&only_type), "empty");
+    }
 }

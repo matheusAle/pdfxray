@@ -286,8 +286,12 @@ fn cid_widths(lens: &Lens<'_>, font: &Dict, descendant: &Dict) -> Widths {
             match items.next() {
                 Some(Object::Array(widths)) => {
                     for (offset, w) in (0_i64..).zip(&widths) {
+                        // Hostile values: a code past the largest integer has no width.
+                        let Some(code) = first.checked_add(offset) else {
+                            break;
+                        };
                         let w = w.value.as_f64().unwrap_or(0.0);
-                        ranges.push((first + offset, first + offset, w));
+                        ranges.push((code, code, w));
                     }
                 }
                 Some(last) => {

@@ -508,4 +508,68 @@ mod tests {
             similarity(&vec![1, 3], &vec![1, 1, 2])
         );
     }
+
+    #[test]
+    fn a_page_whose_pairs_split_evenly_goes_to_the_earlier_page() {
+        // A's page 0 has one pair leading to B's page 0 and one to B's page 1; each page paints
+        // its own residue. The tie goes to the smaller index, and B's page 1 is new.
+        let votes = BTreeMap::from([((0, 0), 1), ((0, 1), 1)]);
+        let (ra, rb) = (vec![vec![1]], vec![vec![2], vec![3]]);
+        let pages = correspond(&votes, &ra, &rb, [&set(&[0]), &set(&[0, 1])]);
+        assert_eq!(pages, vec![(Some(0), Some(0), 1), (None, Some(1), 0)]);
+        // Smoke: one more pair to B's page 1 decides for it.
+        let votes = BTreeMap::from([((0, 0), 1), ((0, 1), 2)]);
+        let pages = correspond(&votes, &ra, &rb, [&set(&[0]), &set(&[0, 1])]);
+        assert_eq!(pages, vec![(None, Some(0), 0), (Some(0), Some(1), 2)]);
+    }
+
+    #[test]
+    fn two_swapped_untagged_pages_with_the_same_ink_find_their_partners() {
+        // A: pages painting 1, then 2. B: the same two pages in the other order. Their residues
+        // are identical, so the residue rung pairs them, crossing or not.
+        let (ra, rb) = (vec![vec![1], vec![2]], vec![vec![2], vec![1]]);
+        let pages = correspond(&BTreeMap::new(), &ra, &rb, UNTAGGED);
+        assert_eq!(pages, vec![(Some(0), Some(1), 0), (Some(1), Some(0), 0)]);
+        // Smoke: B with A is the mirror image.
+        assert_eq!(mirrored(&ra, &rb), pairs_of(&pages).into_iter().collect());
+    }
+
+    #[test]
+    fn an_edited_untagged_page_pairs_with_its_most_similar_candidate_ties_to_the_earlier() {
+        // A: one page of 100 items. B: two edits of it, keeping 60 and 90 of them.
+        let x = ink(0, 100);
+        let ra = vec![x.clone()];
+        let rb = vec![edited(&x, 40, 8000), edited(&x, 10, 9000)];
+        let pages = correspond(&BTreeMap::new(), &ra, &rb, UNTAGGED);
+        assert_eq!(pairs_of(&pages), vec![(None, Some(0)), (Some(0), Some(1))]);
+        // Smoke: two edits keeping 90 each are a tie, which goes to the earlier page.
+        let rb = vec![edited(&x, 10, 8000), edited(&x, 10, 9000)];
+        let pages = correspond(&BTreeMap::new(), &ra, &rb, UNTAGGED);
+        assert_eq!(pairs_of(&pages), vec![(Some(0), Some(0)), (None, Some(1))]);
+    }
+
+    #[test]
+    fn a_page_whose_best_candidate_is_taken_pairs_with_its_next_best_in_a_later_round() {
+        // Similarities: A0–B0 0.9, A1–B0 0.8, A1–B1 0.6, A0–B1 0.3 (below the threshold). B0
+        // prefers A0, so A1 waits a round and then pairs with B1.
+        let a0 = ink(0, 100);
+        let b0 = edited(&a0, 10, 9000);
+        let a1 = edited(&b0, 20, 8000);
+        let b1 = edited(&a1, 40, 7000);
+        let ratio = |shared, total| Similarity { shared, total };
+        assert_eq!(
+            [
+                similarity(&a0, &b0),
+                similarity(&a1, &b0),
+                similarity(&a1, &b1),
+                similarity(&a0, &b1)
+            ],
+            [ratio(9, 10), ratio(8, 10), ratio(6, 10), ratio(3, 10)]
+        );
+        let (ra, rb) = (vec![a0, a1], vec![b0, b1]);
+        let pages = correspond(&BTreeMap::new(), &ra, &rb, UNTAGGED);
+        assert_eq!(pairs_of(&pages), vec![(Some(0), Some(0)), (Some(1), Some(1))]);
+        // Smoke: B with A is the mirror image.
+        assert_eq!(mirrored(&ra, &rb), pairs_of(&pages).into_iter().collect());
+    }
 }

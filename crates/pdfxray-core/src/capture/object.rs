@@ -159,6 +159,62 @@ mod tests {
         assert!(out.contains('|'));
     }
 
+    /// The first operand of the one operator in `content`, as the tokenizer reads it.
+    fn render_operand(content: &str, render: fn(&Object<'_>) -> String) -> String {
+        let parsed = super::super::ops::parse_ops(content.as_bytes());
+        parsed.ops[0].operands.first().map(render).unwrap_or_default()
+    }
+
+    /// `value` wrapped in `levels` arrays.
+    fn arrays(levels: usize, value: &str) -> String {
+        format!("{}{value}{}", "[".repeat(levels), "]".repeat(levels))
+    }
+
+    /// `value` wrapped in `levels` dictionaries under the key `/K`.
+    fn dicts(levels: usize, value: &str) -> String {
+        format!("{}{value}{}", "<< /K ".repeat(levels), " >>".repeat(levels))
+    }
+
+    #[test]
+    fn rendering_elides_what_sits_deeper_than_eight_levels() {
+        // The outermost container is level 0; a value at level 8 is written, one at level 9
+        // becomes `...`. Arrays and dictionaries count alike.
+        let rendered = [
+            render_operand(&format!("{} x", arrays(8, "1")), object_syntax),
+            render_operand(&format!("{} x", arrays(9, "1")), object_syntax),
+            render_operand(&format!("{} x", dicts(8, "1")), object_syntax),
+            render_operand(&format!("{} x", dicts(9, "1")), object_syntax),
+        ];
+
+        assert_eq!(
+            rendered,
+            [arrays(8, "1"), arrays(9, "..."), dicts(8, "1"), dicts(9, "...")]
+        );
+        // Smoke: a dictionary entry starts at level 0 too, so the same eight arrays are
+        // written in full, and an indirect reference is written as one.
+        let entries = |content: &str| {
+            let parsed = super::super::ops::parse_ops(content.as_bytes());
+            match parsed.ops[0].operands.first() {
+                Some(Object::Dict(d)) => d.entries().map(|(_, v)| maybe_ref_syntax(&v)).collect(),
+                _ => Vec::new(),
+            }
+        };
+        assert_eq!(
+            entries(&format!("<< /A {} /B 5 0 R >> x", arrays(8, "1"))),
+            [arrays(8, "1"), "5 0 R".to_owned()]
+        );
+    }
+
+    #[test]
+    fn name_tokens_escape_delimiters_whitespace_and_the_number_sign() {
+        let token = name_token("A B(#é");
+
+        // Space, `(`, `#` and the two UTF-8 bytes of `é` are written as `#XX`.
+        assert_eq!(token, "/A#20B#28#23#C3#A9");
+        // Smoke: a regular name stays as it is.
+        assert_eq!(name_token("F1"), "/F1");
+    }
+
     #[test]
     fn text_strings_decode_by_bom() {
         assert_eq!(

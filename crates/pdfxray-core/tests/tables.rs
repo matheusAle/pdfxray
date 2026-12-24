@@ -732,3 +732,205 @@ fn only_table_elements_have_a_model_and_a_page_lists_its_tables() {
     // Smoke: another fixture has no table at all.
     assert_eq!(fixture("speech-lang").tables(0), []);
 }
+
+// ---- limits and first elements ------------------------------------------------------------------
+
+/// A tagged page whose structure tree root holds `root_kids`, with the elements `objects`
+/// (object, body). MCID n of the page is owned by `owners[n]`; `content` paints them.
+fn tree_doc(content: &str, root_kids: &str, owners: &[u32], objects: &[(u32, String)]) -> Document {
+    let mut w = PdfWriter::new(PdfVersion::V1_7);
+    w.object(
+        1,
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << /Marked true >> >>",
+    );
+    w.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    w.object(
+        3,
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /StructParents 0 \
+         /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+    );
+    w.stream(4, "", content.as_bytes());
+    w.object(5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+    let owners: Vec<String> = owners.iter().map(|o| format!("{o} 0 R")).collect();
+    w.object(
+        6,
+        format!(
+            "<< /Type /StructTreeRoot /K {root_kids} /ParentTree << /Nums [0 [{}]] >> >>",
+            owners.join(" ")
+        ),
+    );
+    for (n, body) in objects {
+        w.object(*n, body);
+    }
+    w.finish_table(&Trailer::new(1)).unwrap();
+    Document::from_bytes("tree.pdf", w.into_output().unwrap().bytes).unwrap()
+}
+
+/// Table `table` (under the root) holding the row groups `groups` nested one in the other, the
+/// innermost holding one `TR` with one `TD` (MCID `mcid`). Objects from `table` on.
+fn nested_groups(table: u32, groups: &[&str], mcid: u32) -> Vec<(u32, String)> {
+    let mut objects = Vec::new();
+    let mut parent = table;
+    let mut next = table + 1;
+    let first = next;
+    for group in groups {
+        objects.push((
+            next,
+            format!(
+                "<< /Type /StructElem /S /{group} /P {parent} 0 R /K [{} 0 R] >>",
+                next + 1
+            ),
+        ));
+        parent = next;
+        next += 1;
+    }
+    objects.push((
+        next,
+        format!(
+            "<< /Type /StructElem /S /TR /P {parent} 0 R /K [{} 0 R] >>",
+            next + 1
+        ),
+    ));
+    objects.push((
+        next + 1,
+        format!("<< /Type /StructElem /S /TD /P {next} 0 R /Pg 3 0 R /K {mcid} >>"),
+    ));
+    objects.push((
+        table,
+        format!("<< /Type /StructElem /S /Table /P 6 0 R /K [{first} 0 R] >>"),
+    ));
+    objects
+}
+
+#[test]
+fn rows_are_found_through_four_nested_row_groups_and_no_more() {
+    // Table 10: THead > TBody > TFoot > THead > TR > TD (MCID 0). Table 30: one TBody more.
+    let mut objects = nested_groups(10, &["THead", "TBody", "TFoot", "THead"], 0);
+    objects.extend(nested_groups(
+        30,
+        &["THead", "TBody", "TFoot", "THead", "TBody"],
+        1,
+    ));
+    let doc = tree_doc(
+        "/TD << /MCID 0 >> BDC BT /F1 12 Tf 20 380 Td (four) Tj ET EMC\n\
+         /TD << /MCID 1 >> BDC BT /F1 12 Tf 20 360 Td (five) Tj ET EMC",
+        "[10 0 R 30 0 R]",
+        &[16, 37],
+        &objects,
+    );
+
+    let four = table_of(&doc, 10);
+    let five = table_of(&doc, 30);
+
+    assert_eq!((four.rows, four.cols), (1, 1));
+    assert_eq!(
+        four.cells
+            .iter()
+            .map(|c| (c.node.clone(), c.group, c.row, c.col))
+            .collect::<Vec<_>>(),
+        [(elem(16), RowGroup::Head, 0, 0)]
+    );
+    // Smoke: five levels deep the row is not followed, and the table is empty.
+    assert_eq!((five.rows, five.cols), (0, 0));
+    assert_eq!(five.cells, []);
+    assert_eq!(five.slots, []);
+}
+
+#[test]
+fn a_span_of_zero_or_less_covers_one_slot() {
+    // One row: a TD with /ColSpan 0, a TD with /RowSpan -3, then a plain TD.
+    let rows: [&[(&str, &str)]; 1] = [&[
+        ("TD", "/A << /O /Table /ColSpan 0 >>"),
+        ("TD", "/A << /O /Table /RowSpan -3 >>"),
+        ("TD", ""),
+    ]];
+    let doc = table_doc(PdfVersion::V1_7, false, &rows);
+
+    let model = table_of(&doc, 8);
+
+    assert_eq!(
+        model
+            .cells
+            .iter()
+            .map(|c| (c.row, c.col, c.row_span, c.col_span))
+            .collect::<Vec<_>>(),
+        [(0, 0, 1, 1), (0, 1, 1, 1), (0, 2, 1, 1)]
+    );
+    assert_eq!(model.slots, [Some(0), Some(1), Some(2)]);
+    // Smoke.
+    assert_eq!((model.rows, model.cols), (1, 3));
+}
+
+#[test]
+fn a_short_first_row_is_irregular() {
+    let rows: [&[(&str, &str)]; 2] = [&[("TD", "")], &[("TD", ""), ("TD", "")]];
+    let doc = table_doc(PdfVersion::V1_7, false, &rows);
+
+    let model = table_of(&doc, 8);
+
+    assert_eq!(model.irregular, [IrregularRow { row: 0, width: 1 }]);
+    assert_eq!(model.slots, [Some(0), None, Some(1), Some(2)]);
+    // Smoke: it is reported on the table.
+    let info = doc.info();
+    let irregular: Vec<_> = info
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "table-irregular")
+        .map(|d| (d.object.map(|o| o.num), d.message.as_str()))
+        .collect();
+    assert_eq!(
+        irregular,
+        [(Some(8), "8 0 R is 2 columns wide, but row 1 covers 1")]
+    );
+}
+
+#[test]
+fn a_table_that_is_the_first_element_is_listed_and_checked() {
+    // The root holds Table 8 directly: two rows of two TD, no header.
+    let mut objects = vec![(
+        8,
+        "<< /Type /StructElem /S /Table /P 6 0 R /K [9 0 R 10 0 R] >>".to_owned(),
+    )];
+    let mut content = String::new();
+    for (row, cells) in [(9_u32, [11_u32, 12]), (10, [13, 14])] {
+        objects.push((
+            row,
+            format!(
+                "<< /Type /StructElem /S /TR /P 8 0 R /K [{} 0 R {} 0 R] >>",
+                cells[0], cells[1]
+            ),
+        ));
+        for cell in cells {
+            let mcid = cell - 11;
+            objects.push((
+                cell,
+                format!("<< /Type /StructElem /S /TD /P {row} 0 R /Pg 3 0 R /K {mcid} >>"),
+            ));
+            let _ = writeln!(
+                content,
+                "/TD << /MCID {mcid} >> BDC BT /F1 12 Tf {} {} Td (c{mcid}) Tj ET EMC",
+                20 + 60 * (mcid % 2),
+                380 - 20 * (mcid / 2)
+            );
+        }
+    }
+    let doc = tree_doc(&content, "[8 0 R]", &[11, 12, 13, 14], &objects);
+
+    assert_eq!(doc.tables(0), [elem(8)]);
+    let info = doc.info();
+    let got: Vec<_> = info
+        .diagnostics
+        .iter()
+        .map(|d| (d.code, d.object.map(|o| o.num), d.message.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        [(
+            "table-header-missing",
+            Some(8),
+            "8 0 R is a table of 2 rows and 2 columns with no header cell (TH)"
+        )]
+    );
+    // Smoke: no other page has it.
+    assert_eq!(doc.tables(1), []);
+}

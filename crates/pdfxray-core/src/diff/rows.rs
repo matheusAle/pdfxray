@@ -226,4 +226,23 @@ mod tests {
             Some((3.0, String::new()))
         );
     }
+
+    #[test]
+    fn a_page_box_off_by_exactly_the_tolerance_is_unchanged() {
+        // Every edge moved 1 pt: TOLERANCE exactly.
+        let a = bbox_row("[30 148 150 230]");
+        let b = bbox_row("[31 149 151 231]");
+        assert_eq!(diff(std::slice::from_ref(&a), &[b], (0.0, 0.0)), vec![]);
+        // Smoke: 1.5 pt is a change.
+        let c = bbox_row("[31.5 148 150 230]");
+        assert_eq!(
+            diff(&[a], &[c], (0.0, 0.0)),
+            vec![RowChange {
+                group: "Attributes".to_owned(),
+                key: PAGE_BOXES[0].to_owned(),
+                a: Some("[30 148 150 230]".to_owned()),
+                b: Some("[31.5 148 150 230]".to_owned()),
+            }]
+        );
+    }
 }

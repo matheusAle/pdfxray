@@ -413,12 +413,14 @@ impl<'a> Lens<'a> {
                 let mut text = format!("{} entries", w.len());
                 if let (Some(f), Some(l)) = (first, last) {
                     text = format!("{text}, FirstChar {f}, LastChar {l}");
-                    let expected = l.checked_sub(f).and_then(|d| usize::try_from(d + 1).ok());
-                    if expected.is_some_and(|e| e != w.len()) {
+                    // A span that does not fit an integer cannot be compared.
+                    let span = l.checked_sub(f).and_then(|d| d.checked_add(1));
+                    if let Some(span) = span
+                        && usize::try_from(span).is_ok_and(|e| e != w.len())
+                    {
                         warnings.push(format!(
-                            "/Widths has {} entries but FirstChar {f}..LastChar {l} spans {}",
-                            w.len(),
-                            l - f + 1
+                            "/Widths has {} entries but FirstChar {f}..LastChar {l} spans {span}",
+                            w.len()
                         ));
                     }
                 }

@@ -275,6 +275,80 @@ mod tests {
     }
 
     #[test]
+    fn concat_multiplies_every_entry_of_two_full_matrices() {
+        // Two matrices with no zero entry, so every product and sum of the 2×3 product shows.
+        let first = Matrix::from([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        let second = Matrix::from([7.0, 8.0, 9.0, 10.0, 11.0, 12.0]);
+
+        let both = first.concat(&second);
+
+        // a = 1·7 + 2·9, b = 1·8 + 2·10, c = 3·7 + 4·9, d = 3·8 + 4·10, e = 5·7 + 6·9 + 11,
+        // f = 5·8 + 6·10 + 12.
+        assert_eq!(both.to_array(), [25.0, 28.0, 57.0, 64.0, 100.0, 112.0]);
+        // Smoke: the product moves a point as the two matrices do one after the other.
+        let p = Point::new(1.0, 1.0);
+        assert_eq!(both.apply(p), second.apply(first.apply(p)));
+    }
+
+    #[test]
+    fn a_difference_of_exactly_a_millionth_is_no_longer_the_identity() {
+        // `b` is 1e-6 away from the identity's 0: "within a part in a million" excludes it.
+        let off = Matrix::from([1.0, 1e-6, 0.0, 1.0, 0.0, 0.0]);
+
+        assert!(!off.is_identity(), "{off:?}");
+        // Smoke: just under a millionth is still the identity.
+        assert!(Matrix::from([1.0, 9e-7, 0.0, 1.0, 0.0, 0.0]).is_identity());
+    }
+
+    #[test]
+    fn a_scale_of_exactly_the_degenerate_threshold_is_not_collapsed() {
+        // DEGENERATE is 1e-12: a scale of exactly that is kept; only a smaller one collapses.
+        let thin_x = Matrix::from([1e-12, 0.0, 1.0, 1.0, 0.0, 0.0]).decompose();
+        let thin_turned = Matrix::from([0.0, 1e-12, -1.0, 0.0, 0.0, 0.0]).decompose();
+        let thin_y = Matrix::from([1.0, 0.0, 0.0, 1e-12, 0.0, 0.0]).decompose();
+
+        assert_eq!(
+            thin_x,
+            Decomposed {
+                scale_x: 1e-12,
+                scale_y: 1.0,
+                rotation_deg: 0.0,
+                skew_deg: 45.0,
+                uniform: false,
+                ratio: 1e-12,
+            }
+        );
+        assert_eq!(
+            thin_turned,
+            Decomposed {
+                scale_x: 1e-12,
+                scale_y: 1.0,
+                rotation_deg: 90.0,
+                skew_deg: 0.0,
+                uniform: false,
+                ratio: 1e-12,
+            }
+        );
+        assert_eq!(
+            thin_y,
+            Decomposed {
+                scale_x: 1.0,
+                scale_y: 1e-12,
+                rotation_deg: 0.0,
+                skew_deg: 0.0,
+                uniform: false,
+                ratio: 1.0 / 1e-12,
+            }
+        );
+        // Smoke: half the threshold collapses the x axis: no skew, no turn, ratio 0.
+        let collapsed = Matrix::from([5e-13, 0.0, 1.0, 1.0, 0.0, 0.0]).decompose();
+        assert_eq!(
+            (collapsed.skew_deg, collapsed.rotation_deg, collapsed.ratio),
+            (0.0, 0.0, 0.0)
+        );
+    }
+
+    #[test]
     fn meanings_follow_the_cm_operand_order() {
         let labels: Vec<&str> = (0..7).map(Matrix::meaning).collect();
 

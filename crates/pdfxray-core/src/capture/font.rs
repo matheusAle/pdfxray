@@ -114,12 +114,22 @@ impl FontInfo {
                 self.descent = y0 * matrix[3] * 1000.0;
             }
         }
-        let first_char = dict.get::<i64>(b"FirstChar").unwrap_or(0);
-        if let Some(widths) = dict.get::<Array<'_>>(b"Widths") {
+        // As the engine reads them: without /FirstChar and /LastChar (both required) there are
+        // no widths, and entries past LastChar are not used.
+        let first_char = dict.get::<i64>(b"FirstChar");
+        let last_char = dict.get::<i64>(b"LastChar");
+        if let (Some(first_char), Some(last_char), Some(widths)) =
+            (first_char, last_char, dict.get::<Array<'_>>(b"Widths"))
+        {
+            let count = last_char
+                .checked_sub(first_char)
+                .and_then(|d| d.checked_add(1))
+                .and_then(|n| usize::try_from(n).ok())
+                .unwrap_or(0);
             let scale = matrix[0] * 1000.0;
             self.type3_widths = Some(Type3Widths {
                 first_char,
-                widths: widths.iter::<f64>().map(|w| w * scale).collect(),
+                widths: widths.iter::<f64>().take(count).map(|w| w * scale).collect(),
             });
         }
         self.type3_boxes = type3_glyph_boxes(dict, matrix);

@@ -15,7 +15,7 @@
 use std::collections::BTreeSet;
 
 use pdfxray_core::diff::{self, Field, Method, Pair, Pairing, Rung, Status, Summary};
-use pdfxray_core::{Document, PageIx, UnicodeSource};
+use pdfxray_core::{Document, NodeId, ObjRef, PageIx, UnicodeSource};
 use pdfxray_fixtures::pairs::{self, ElementRef, Mutation, MutationFacts, PAIRS};
 use pretty_assertions::assert_eq;
 
@@ -622,4 +622,35 @@ fn every_pair_mirrors_when_the_sides_swap() {
             .iter()
             .any(|m| m.a.is_some() && m.b.is_some() && m.residue.only_a > 0)
     );
+}
+
+#[test]
+fn an_element_of_one_side_carries_its_box_on_that_side_only() {
+    // insert-page adds the elements of its new page; seen from B, they are removed.
+    let facts = pairs::pair_mutation("insert-page");
+    let Some(Mutation::PageInserted { elements, .. }) = facts.mutations.first() else {
+        panic!("insert-page inserts a page");
+    };
+    let (a, b) = open("insert-page");
+    let boxes = |p: &Pairing, status: Status| -> Vec<_> {
+        p.pairs
+            .iter()
+            .filter(|x| x.status == status)
+            .map(|x| (x.bbox_a, x.bbox_b))
+            .collect()
+    };
+    // Each box as B's document reports it for the element.
+    let own: Vec<_> = elements
+        .iter()
+        .map(|el| {
+            b.bbox(&NodeId::StructElem(ObjRef::new(el.b.unwrap(), 0)))
+                .map(|(_, r)| r)
+        })
+        .collect();
+    assert!(own.iter().all(Option::is_some), "{own:?}");
+    let added: Vec<_> = own.iter().map(|&r| (None, r)).collect();
+    assert_eq!(boxes(&diff::pair(&a, &b), Status::Added), added);
+    // Smoke: seen from B, the same elements are removed, with their box on side A.
+    let removed: Vec<_> = own.iter().map(|&r| (r, None)).collect();
+    assert_eq!(boxes(&diff::pair(&b, &a), Status::Removed), removed);
 }

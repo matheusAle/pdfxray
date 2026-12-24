@@ -493,4 +493,192 @@ mod tests {
         assert_eq!(heading_level(Some("P")), None);
         assert_eq!(heading_level(None), None);
     }
+
+    #[test]
+    fn an_offset_is_estimated_from_three_pairs_and_needs_more_than_half_of_them() {
+        // Three pairs agreeing: the fewest an offset is estimated from.
+        assert_eq!(consensus_offset(&[(2.0, -2.0); 3]), Some((2.0, -2.0)));
+        // The median is (1, 0); (0, 0) lies exactly one point from it, within the tolerance:
+        // two of three agree.
+        assert_eq!(
+            consensus_offset(&[(0.0, 0.0), (1.0, 0.0), (10.0, 0.0)]),
+            Some((1.0, 0.0))
+        );
+        // Exactly half of four agree around the median (0.5, 0): not a majority.
+        let half = [(-100.0, 0.0), (0.0, 0.0), (1.0, 0.0), (100.0, 0.0)];
+        assert_eq!(consensus_offset(&half), None);
+        // Smoke: a fifth delta at the median makes three of five.
+        let mut five = half.to_vec();
+        five.push((0.5, 0.0));
+        assert_eq!(consensus_offset(&five), Some((0.5, 0.0)));
+    }
+
+    /// An element of page 0 placed at `r`, holding content of its own.
+    fn placed_at(r: Rect) -> ElemKey {
+        ElemKey {
+            node: crate::NodeId::StructElem(crate::ObjRef::new(7, 0)),
+            ix: 0,
+            parent: None,
+            holds_content: true,
+            keys: [None; align::RUNGS],
+            text: keys::Text::default(),
+            own_text: keys::Text::default(),
+            placed: Some((0, r)),
+            declared: "P".to_owned(),
+            standard: Some("P".to_owned()),
+            degraded: false,
+        }
+    }
+
+    /// Three elements of A and their partners in B moved by `(dx, dy)`, paired on `rung`.
+    fn three_moved(dx: f64, dy: f64, rung: usize) -> (Vec<Match>, Vec<ElemKey>, Vec<ElemKey>) {
+        let boxes = [
+            Rect::new(10.0, 10.0, 20.0, 20.0),
+            Rect::new(30.0, 30.0, 40.0, 40.0),
+            Rect::new(50.0, 50.0, 60.0, 60.0),
+        ];
+        let ka = boxes.iter().map(|&r| placed_at(r)).collect();
+        let kb = boxes
+            .iter()
+            .map(|r| placed_at(Rect::new(r.x0 + dx, r.y0 + dy, r.x1 + dx, r.y1 + dy)))
+            .collect();
+        let matches = (0..3)
+            .map(|i| Match {
+                a: i,
+                b: i,
+                rung,
+                method: align::Method::Anchor,
+            })
+            .collect();
+        (matches, ka, kb)
+    }
+
+    #[test]
+    fn the_offset_is_estimated_from_pairs_matched_on_either_text_rung() {
+        // Three pairs moved by (2, -2), matched on their text alone (rung 1, a retag).
+        let (m, ka, kb) = three_moved(2.0, -2.0, 1);
+        assert_eq!(
+            estimate_offset(&m, &ka, &kb, &[Some(0)]),
+            Some(Offset {
+                dx: 2.0,
+                dy: -2.0,
+                pairs: 3
+            })
+        );
+        // Smoke: matched on their boxes (rung 2), they are no evidence of an offset.
+        let (m, ka, kb) = three_moved(2.0, -2.0, 2);
+        assert_eq!(estimate_offset(&m, &ka, &kb, &[Some(0)]), None);
+    }
+
+    #[test]
+    fn an_offset_of_exactly_the_smallest_reported_is_reported() {
+        // Three pairs moved by 0.01 pt: OFFSET_MIN exactly, once rounded to a thousandth.
+        let (m, ka, kb) = three_moved(0.01, 0.0, 0);
+        assert_eq!(
+            estimate_offset(&m, &ka, &kb, &[Some(0)]),
+            Some(Offset {
+                dx: 0.01,
+                dy: 0.0,
+                pairs: 3
+            })
+        );
+        // Smoke: 0.004 pt is below it, so the sides count as registered.
+        let (m, ka, kb) = three_moved(0.004, 0.0, 0);
+        assert_eq!(estimate_offset(&m, &ka, &kb, &[Some(0)]), None);
+    }
+
+    /// `(status, changed, delta)` of the first element of tagged-simple that holds content,
+    /// paired with itself but placed at `in_a` in A and `in_b` in B; `contents` says whether it
+    /// holds content of its own on each side.
+    fn compared(
+        in_a: Rect,
+        in_b: Rect,
+        contents: (bool, bool),
+    ) -> (Status, Vec<FieldChange>, Option<(f64, f64)>) {
+        let doc = Document::open(pdfxray_fixtures::pdf_path("tagged-simple")).unwrap();
+        let keys = keys::build(&doc);
+        let base = keys.iter().find(|e| e.holds_content).unwrap();
+        let at = |r: Rect, holds_content: bool| ElemKey {
+            placed: Some((0, r)),
+            holds_content,
+            ..base.clone()
+        };
+        let (ea, eb) = (at(in_a, contents.0), at(in_b, contents.1));
+        let m = Match {
+            a: ea.ix,
+            b: eb.ix,
+            rung: 0,
+            method: align::Method::Anchor,
+        };
+        let p = matched(&doc, &doc, &ea, &eb, &m, (0.0, 0.0), &[Some(0)]);
+        (p.status, p.changed, p.delta)
+    }
+
+    fn bbox_change(a: Rect, b: Rect) -> FieldChange {
+        FieldChange {
+            field: Field::Bbox,
+            a: Some(fmt_rect(a)),
+            b: Some(fmt_rect(b)),
+        }
+    }
+
+    #[test]
+    fn an_element_moved_sideways_is_moved() {
+        // 5 pt to the right, nothing else.
+        let (a, b) = (
+            Rect::new(10.0, 20.0, 50.0, 40.0),
+            Rect::new(15.0, 20.0, 55.0, 40.0),
+        );
+        assert_eq!(
+            compared(a, b, (true, true)),
+            (Status::Moved, vec![bbox_change(a, b)], Some((5.0, 0.0)))
+        );
+        // Content on one side only still gives it a geometry of its own.
+        assert_eq!(
+            compared(a, b, (true, false)),
+            (Status::Moved, vec![bbox_change(a, b)], Some((5.0, 0.0)))
+        );
+        // Smoke: a pure container on both sides is never moved by its box.
+        assert_eq!(
+            compared(a, b, (false, false)),
+            (Status::Same, vec![], Some((5.0, 0.0)))
+        );
+    }
+
+    #[test]
+    fn an_element_moved_by_exactly_the_tolerance_is_the_same() {
+        // 1 pt to the right: TOLERANCE exactly, on the centre and on every edge.
+        let (a, b) = (
+            Rect::new(10.0, 20.0, 50.0, 40.0),
+            Rect::new(11.0, 20.0, 51.0, 40.0),
+        );
+        assert_eq!(
+            compared(a, b, (true, true)),
+            (Status::Same, vec![], Some((1.0, 0.0)))
+        );
+        // Smoke: 2 pt is beyond it.
+        let c = Rect::new(12.0, 20.0, 52.0, 40.0);
+        assert_eq!(
+            compared(a, c, (true, true)),
+            (Status::Moved, vec![bbox_change(a, c)], Some((2.0, 0.0)))
+        );
+    }
+
+    #[test]
+    fn a_box_that_grew_around_the_same_centre_is_a_modification() {
+        // 2 pt wider on each side: the centre stays, two edges move beyond the tolerance.
+        let (a, b) = (
+            Rect::new(10.0, 20.0, 50.0, 40.0),
+            Rect::new(8.0, 20.0, 52.0, 40.0),
+        );
+        assert_eq!(
+            compared(a, b, (true, true)),
+            (Status::Modified, vec![bbox_change(a, b)], Some((0.0, 0.0)))
+        );
+        // Smoke: the same box on both sides is the same.
+        assert_eq!(
+            compared(a, a, (true, true)),
+            (Status::Same, vec![], Some((0.0, 0.0)))
+        );
+    }
 }

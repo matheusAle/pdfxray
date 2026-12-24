@@ -234,3 +234,224 @@ fn shadings_cover_the_clip_or_the_page() {
     assert_eq!(shadings[0].clip.map(|c| c.area()), Some(10_000.0));
     assert_eq!(page.items.len(), 3); // the clip, then the two shadings
 }
+
+#[test]
+fn a_page_starts_from_the_initial_graphics_state_and_i_and_ri_change_it() {
+    // A fill before any state operator, then `i` and `ri`.
+    let page = synth(b"0 0 5 5 re f 0.5 i /Perceptual ri", "", &[]);
+    // ISO 32000-2 8.4.1 (Tables 51 and 52) and 9.3.1: the initial values, with flatness 0.
+    let initial = pdfxray_core::capture::GState {
+        ctm: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        fill: gray(0.0),
+        stroke: gray(0.0),
+        line_width: 1.0,
+        line_cap: 0,
+        line_join: 0,
+        miter_limit: 10.0,
+        dash_array: vec![],
+        dash_phase: 0.0,
+        flatness: 0.0,
+        rendering_intent: None,
+        text: pdfxray_core::capture::TextState {
+            font: None,
+            font_ref: None,
+            font_size: 0.0,
+            char_spacing: 0.0,
+            word_spacing: 0.0,
+            horizontal_scaling: 100.0,
+            leading: 0.0,
+            rise: 0.0,
+            render_mode: 0,
+            tm: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+            tlm: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+        },
+        alpha_fill: 1.0,
+        alpha_stroke: 1.0,
+        blend_mode: "Normal".to_owned(),
+        soft_mask: false,
+        ext_gstate: None,
+        clip: None,
+    };
+
+    let after_ri = page.ops.last().map(|o| (*o.gstate).clone());
+
+    assert_eq!(*page.items[0].gstate, initial);
+    assert_eq!(
+        after_ri,
+        Some(pdfxray_core::capture::GState {
+            flatness: 0.5,
+            rendering_intent: Some("Perceptual".to_owned()),
+            ..initial
+        })
+    );
+    // Smoke: `i` alone does not set an intent.
+    let ops: Vec<_> = page
+        .ops
+        .iter()
+        .map(|o| {
+            (
+                o.operator.as_str(),
+                o.gstate.flatness,
+                o.gstate.rendering_intent.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        ops,
+        [
+            ("re", 0.0, None),
+            ("f", 0.0, None),
+            ("i", 0.5, None),
+            ("ri", 0.5, Some("Perceptual".to_owned())),
+        ]
+    );
+}
+
+#[test]
+fn an_smask_that_is_neither_none_nor_a_dictionary_sets_no_soft_mask() {
+    // GS1's /SMask is a number, which ISO 32000-2 Table 57 does not allow; GS2's is a mask
+    // dictionary.
+    let page = synth(
+        b"/GS1 gs 0 0 10 10 re f /GS2 gs 20 0 10 10 re f",
+        "/ExtGState << /GS1 << /SMask 5 >> /GS2 << /SMask << /Type /Mask /S /Luminosity /G 6 0 R >> >> >>",
+        &[(
+            6,
+            Obj::Stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 200 200] /Group << /S /Transparency >>",
+                b"1 g 0 0 200 200 re f",
+            ),
+        )],
+    );
+
+    let masks: Vec<_> = page
+        .items
+        .iter()
+        .map(|i| (i.gstate.ext_gstate.as_deref(), i.gstate.soft_mask))
+        .collect();
+
+    assert_eq!(masks, [(Some("GS1"), false), (Some("GS2"), true)]);
+    // Smoke: both squares were painted where they were drawn.
+    assert_rect(page.items[1].bbox, [20.0, 0.0, 30.0, 10.0]);
+}
+
+#[test]
+fn infinite_line_cap_and_join_operands_are_zero_and_finite_ones_saturate() {
+    // 400 nines read as an infinite number; 300 is finite and above 255.
+    let nines = "9".repeat(400);
+    let content = format!("{nines} J {nines} j 0 0 1 1 re f 300 J 300 j");
+    let page = synth(content.as_bytes(), "", &[]);
+
+    let styles: Vec<_> = page
+        .ops
+        .iter()
+        .map(|o| (o.operator.as_str(), o.gstate.line_cap, o.gstate.line_join))
+        .collect();
+
+    assert_eq!(
+        styles,
+        [
+            ("J", 0, 0),
+            ("j", 0, 0),
+            ("re", 0, 0),
+            ("f", 0, 0),
+            ("J", 255, 0),
+            ("j", 255, 255),
+        ]
+    );
+    // Smoke: the operand is shown as the number the tokenizer read.
+    assert_eq!(page.ops[0].operands, ["inf"]);
+}
+
+#[test]
+fn a_devicen_space_without_colorants_starts_with_no_components() {
+    // /Bare names the family alone, /Empty is an array with no colorant list, /Two is a
+    // well-formed two-colorant DeviceN space.
+    let page = synth(
+        b"/Bare cs /Empty cs /Two cs",
+        "/ColorSpace << /Bare /DeviceN /Empty [/DeviceN] \
+         /Two [/DeviceN [/A /B] /DeviceGray << /FunctionType 2 /Domain [0 1] /N 1 /C0 [0] /C1 [1] >>] >>",
+        &[],
+    );
+
+    let fills: Vec<_> = page
+        .ops
+        .iter()
+        .map(|o| {
+            let f = &o.gstate.fill;
+            (f.space.as_str(), f.resource.as_deref(), f.components.clone())
+        })
+        .collect();
+
+    assert_eq!(
+        fills,
+        [
+            ("DeviceN", Some("Bare"), vec![]),
+            ("DeviceN", Some("Empty"), vec![]),
+            ("DeviceN", Some("Two"), vec![1.0, 1.0]),
+        ]
+    );
+    // Smoke: the stroke color is untouched by `cs`.
+    assert_eq!(page.ops[2].gstate.stroke, gray(0.0));
+}
+
+#[test]
+fn an_unmatched_q_is_noted_and_ignored() {
+    // One balanced q/Q pair, then a Q with nothing to restore.
+    let page = synth(b"q 2 w Q Q 0 0 5 5 re f", "", &[]);
+
+    assert_eq!(
+        page.notes,
+        [pdfxray_core::capture::CaptureNote {
+            op: Some(3),
+            message: "`Q` without a matching `q` in this stream ignored".to_owned(),
+        }]
+    );
+    // Smoke: the balanced Q restored the line width, the extra one left it alone.
+    assert_eq!(
+        page.ops.iter().map(|o| o.gstate.line_width).collect::<Vec<_>>(),
+        [1.0, 2.0, 1.0, 1.0, 1.0, 1.0]
+    );
+}
+
+#[test]
+fn operators_that_paint_nothing_have_no_first_item() {
+    // Only `f` paints; `q`, `re` and `Q` own no items.
+    let page = synth(b"q 0 0 5 5 re f Q", "", &[]);
+
+    let ranges: Vec<_> = page
+        .ops
+        .iter()
+        .map(|o| (o.operator.as_str(), o.first_item, o.item_count))
+        .collect();
+
+    assert_eq!(
+        ranges,
+        [("q", None, 0), ("re", None, 0), ("f", Some(0), 1), ("Q", None, 0)]
+    );
+    // Smoke: the one item points back at `f`.
+    assert_eq!(page.items.iter().map(|i| i.op).collect::<Vec<_>>(), [2]);
+}
+
+#[test]
+fn a_shading_named_like_a_form_xobject_is_still_captured() {
+    // /X is both a shading and a Form XObject: resource names are per category.
+    let page = synth(
+        b"/X sh",
+        "/Shading << /X << /ShadingType 2 /ColorSpace /DeviceGray /Coords [0 0 200 0] \
+         /Function << /FunctionType 2 /Domain [0 1] /N 1 /C0 [0] /C1 [1] >> >> >> \
+         /XObject << /X 6 0 R >>",
+        &[(
+            6,
+            Obj::Stream(
+                "/Type /XObject /Subtype /Form /BBox [0 0 10 10]",
+                b"0 0 10 10 re f",
+            ),
+        )],
+    );
+
+    let items: Vec<_> = page.items.iter().map(|i| (i.kind.clone(), i.bbox)).collect();
+
+    assert_eq!(items, [(PaintKind::Shading, Rect::new(0.0, 0.0, 200.0, 200.0))]);
+    // Smoke: no form was entered.
+    assert_eq!(page.xobjects, vec![]);
+}

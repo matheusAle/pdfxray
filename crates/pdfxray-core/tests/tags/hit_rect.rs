@@ -98,3 +98,46 @@ fn boxes_are_touched_where_the_rectangle_meets_their_outline() {
             .any(|n| matches!(n, NodeId::PageBox { .. }))
     );
 }
+
+#[test]
+fn tags_list_the_owning_elements_before_orphan_content_painted_earlier() {
+    // `orphan-mcid` page 1 paints MCID 0 (owned by P 8), MCID 1 (owned by no element) and MCID 2
+    // (owned by P 10), in that order. A rectangle around MCIDs 1 and 2 picks P 10 first, then
+    // the orphan, although the orphan is painted first.
+    let doc = fixture("orphan-mcid");
+    let (_, orphan) = doc.bbox(&mc(0, 1)).unwrap();
+    let (_, owned) = doc.bbox(&mc(0, 2)).unwrap();
+    let around = Rect::new(
+        orphan.x0.min(owned.x0),
+        orphan.y0.min(owned.y0),
+        orphan.x1.max(owned.x1),
+        orphan.y1.max(owned.y1),
+    );
+
+    assert_eq!(doc.hit_rect(0, around, LayerMode::Tags), [elem(10), mc(0, 1)]);
+    // Smoke: around the orphan alone, only the orphan.
+    assert_eq!(doc.hit_rect(0, orphan, LayerMode::Tags), [mc(0, 1)]);
+}
+
+#[test]
+fn a_rectangle_inside_a_box_that_touches_one_of_its_edges_touches_the_box() {
+    use pdfxray_core::BoxKind;
+    let doc = fixture("page-boxes");
+    // Inside the Art box [40 40 360 260], each touching one of its edges; all strictly inside the
+    // larger boxes.
+    let touching = [
+        Rect::new(40.0, 100.0, 60.0, 120.0),
+        Rect::new(100.0, 40.0, 120.0, 60.0),
+        Rect::new(340.0, 100.0, 360.0, 120.0),
+        Rect::new(100.0, 240.0, 120.0, 260.0),
+    ];
+
+    let hits = touching.map(|rect| doc.hit_rect(0, rect, LayerMode::Boxes));
+
+    assert_eq!(hits, [0, 1, 2, 3].map(|_| vec![page_box(BoxKind::Art)]));
+    // Smoke: a hair further in, the same rectangles touch nothing.
+    assert_eq!(
+        doc.hit_rect(0, Rect::new(40.5, 100.0, 60.0, 120.0), LayerMode::Boxes),
+        Vec::<NodeId>::new()
+    );
+}

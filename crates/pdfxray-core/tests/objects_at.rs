@@ -3,7 +3,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use pdfxray_core::{Document, NodeId, ObjRef};
+use pdfxray_core::{Document, NodeId, ObjRef, PropGroup, StreamBytes};
+use pdfxray_fixtures::writer::{PdfVersion, PdfWriter, Trailer};
 use pretty_assertions::assert_eq;
 
 fn open(name: &str) -> Document {
@@ -124,4 +125,91 @@ fn object_props_at_the_newest_revision_are_the_inspector_props_and_older_ones_dr
     // Smoke: the two revisions differ in the stream, not in the shape of the dictionary.
     assert_eq!(old.get("Stream", "Encoded bytes"), Some("43"));
     assert_eq!(newest.get("Stream", "Encoded bytes"), Some("49"));
+}
+
+/// A one-page document whose objects 4 and 5 are streams with these dictionaries and data.
+fn with_streams(four: (&str, &[u8]), five: (&str, &[u8])) -> Document {
+    let mut w = PdfWriter::new(PdfVersion::V1_7);
+    w.object(1, "<< /Type /Catalog /Pages 2 0 R >>");
+    w.object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    w.object(
+        3,
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Contents 4 0 R >>",
+    );
+    w.stream(4, four.0, four.1);
+    w.stream(5, five.0, five.1);
+    w.finish_table(&Trailer::new(1)).unwrap();
+    Document::from_bytes("streams.pdf", w.into_output().unwrap().bytes).unwrap()
+}
+
+/// Where `needle` first occurs in `haystack`.
+fn find(haystack: &[u8], needle: &[u8]) -> usize {
+    haystack
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .expect("the bytes are in the file")
+}
+
+#[test]
+fn a_stream_whose_filter_is_not_a_name_cannot_be_decoded() {
+    // Object 5 holds the three bytes `xyz` behind `/Filter 5`, which names no filter.
+    let doc = with_streams(("", b"0 0 10 10 re f"), ("/Filter 5", b"xyz"));
+    let at = find(doc.bytes(), b"xyz");
+
+    let stream = doc.stream_bytes(r(5)).unwrap();
+    let props = doc.node(&NodeId::Object(r(5))).unwrap();
+
+    assert_eq!(
+        stream,
+        StreamBytes {
+            raw: b"xyz".to_vec(),
+            decoded: None,
+            filters: vec![],
+            complete: false,
+            file_range: at..at + 3,
+        }
+    );
+    assert_eq!(
+        props.groups.iter().find(|g| g.name == "Stream"),
+        Some(
+            &PropGroup::new("Stream")
+                .row("Encoded bytes", "3")
+                .row("Declared /Length", "3")
+                .row("Decode error", "/Filter is neither a name nor an array of names")
+        )
+    );
+    // Smoke: the unfiltered stream next to it decodes completely.
+    let plain = doc.stream_bytes(r(4)).unwrap();
+    assert_eq!(
+        (plain.decoded.as_deref(), plain.complete),
+        (Some(b"0 0 10 10 re f".as_slice()), true)
+    );
+}
+
+#[test]
+fn only_a_stream_that_decodes_to_text_has_a_preview() {
+    // Object 4 is the 14 text bytes of a fill; object 5 is four bytes with no printable one.
+    let doc = with_streams(("", b"0 0 10 10 re f"), ("", &[0, 1, 2, 3]));
+    let stream_group = |n| {
+        doc.node(&NodeId::Object(r(n)))
+            .unwrap()
+            .groups
+            .into_iter()
+            .find(|g| g.name == "Stream")
+            .unwrap()
+    };
+    let decoded = |length: &str| {
+        PropGroup::new("Stream")
+            .row("Encoded bytes", length)
+            .row("Declared /Length", length)
+            .row("Filters", "none")
+            .row("Decoded bytes", length)
+            .row("Complete", "yes")
+    };
+
+    let binary = stream_group(5);
+
+    assert_eq!(binary, decoded("4"));
+    // Smoke: the text stream shows its content.
+    assert_eq!(stream_group(4), decoded("14").row("Preview", "0 0 10 10 re f"));
 }

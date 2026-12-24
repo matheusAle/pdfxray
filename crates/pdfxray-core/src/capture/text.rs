@@ -42,9 +42,10 @@ impl ShownText {
             }
             _ => {}
         };
+        // With extra operands the engine reads the last ones, so the string is the last.
         match op.operator.as_str() {
             "TJ" => {
-                if let Some(Object::Array(a)) = op.operands.first() {
+                if let Some(Object::Array(a)) = op.operands.last() {
                     for item in a.raw_iter() {
                         if let MaybeRef::NotRef(o) = item {
                             take(&o);
@@ -52,13 +53,8 @@ impl ShownText {
                     }
                 }
             }
-            "\"" => {
-                if let Some(o) = op.operands.get(2) {
-                    take(o);
-                }
-            }
             _ => {
-                if let Some(o) = op.operands.first() {
+                if let Some(o) = op.operands.last() {
                     take(o);
                 }
             }
@@ -238,6 +234,112 @@ mod tests {
         assert_eq!(dx, 14.0);
         // smoke: without engine glyphs a non-Type 3 font advances by spacing only
         assert_eq!(shown.advance(&text, None, &FontInfo::fallback()), 4.0);
+    }
+
+    #[test]
+    fn horizontal_scaling_shrinks_tj_adjustments_and_widths_alike() {
+        // 10 pt at 50 % scaling: `[100 (A)] TJ` moves left by 100/1000 em = 1, then right by
+        // the 500/1000 em advance of `A` = 5; both are halved.
+        let text = TextState {
+            font_size: 10.0,
+            horizontal_scaling: 50.0,
+            ..TextState::default()
+        };
+        let shown = ShownText {
+            codes: vec![(65, 1)],
+            adjust: -100.0,
+            lead: -100.0,
+        };
+
+        let dx = shown.advance(&text, Some(&[glyph_at(0.0, 0.0)]), &FontInfo::fallback());
+
+        assert_eq!(dx, 2.0);
+        // Smoke: at 100 % the same operator moves by the full 5 - 1.
+        let full = TextState {
+            horizontal_scaling: 100.0,
+            ..text
+        };
+        assert_eq!(
+            shown.advance(&full, Some(&[glyph_at(0.0, 0.0)]), &FontInfo::fallback()),
+            4.0
+        );
+    }
+
+    #[test]
+    fn the_first_glyph_check_measures_the_distance_against_a_tolerance_growing_with_the_coordinates() {
+        // The tolerance is 0.02 plus 1e-5 of the larger coordinate: 0.02 at the origin, 0.12 at
+        // x = 10000.
+        let at = |x: f64| GState {
+            text: TextState {
+                tm: [1.0, 0.0, 0.0, 1.0, x, 0.0],
+                font_size: 12.0,
+                ..TextState::default()
+            },
+            ..GState::default()
+        };
+
+        let checks = [
+            // 0.02 from the origin: on the tolerance, accepted.
+            check_first_origin(1, &at(0.0), 0.0, &glyph_at(0.02, 0.0)),
+            // 0.1 from x = 10000: inside the wider tolerance, accepted.
+            check_first_origin(2, &at(10_000.0), 0.0, &glyph_at(10_000.1, 0.0)),
+            // 5 below the tracked origin: a vertical miss counts like a horizontal one.
+            check_first_origin(3, &at(20.0), 0.0, &glyph_at(20.0, -5.0)),
+        ];
+
+        assert_eq!(
+            checks,
+            [
+                None,
+                None,
+                Some(DegradeReason::FirstGlyphMisplaced {
+                    op: 3,
+                    engine: Point::new(20.0, -5.0),
+                    tracked: Point::new(20.0, 0.0),
+                }),
+            ]
+        );
+        // Smoke: 0.2 from x = 10000 is outside the tolerance.
+        assert_eq!(
+            check_first_origin(4, &at(10_000.0), 0.0, &glyph_at(10_000.2, 0.0)),
+            Some(DegradeReason::FirstGlyphMisplaced {
+                op: 4,
+                engine: Point::new(10_000.2, 0.0),
+                tracked: Point::new(10_000.0, 0.0),
+            })
+        );
+    }
+
+    #[test]
+    fn an_empty_d1_box_falls_back_to_the_font_metrics() {
+        // Glyph space mapped 1:1 to page space at (100, 100); the fallback font's metrics are
+        // ascent 718 and descent -207, and the glyph advances 500.
+        let glyph = RunGlyph {
+            transform: Affine::translate((100.0, 100.0)),
+            unicode: None,
+            advance: Some(500.0),
+            outline_bbox: None,
+        };
+        let font = FontInfo::fallback();
+        let bbox = |declared: kurbo::Rect| glyph_geometry(&font, &glyph, 500.0, Some(declared)).0;
+
+        let boxes = [
+            bbox(kurbo::Rect::new(0.0, 0.0, 0.0, 700.0)),
+            bbox(kurbo::Rect::new(0.0, 0.0, 500.0, 0.0)),
+        ];
+
+        assert_eq!(
+            boxes,
+            [
+                Rect::new(100.0, -107.0, 600.0, 818.0),
+                Rect::new(100.0, -107.0, 600.0, 818.0),
+            ]
+        );
+        // Smoke: a box with area is the glyph's own.
+        assert_eq!(
+            bbox(kurbo::Rect::new(0.0, 0.0, 400.0, 600.0)),
+            Rect::new(100.0, 100.0, 500.0, 700.0)
+        );
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 
+use super::glyph::code_known;
 use super::tree::{artifact_suffix, seq_summary, truncate};
 use super::{PageData, stream_form};
 use crate::capture::{
@@ -68,10 +69,10 @@ impl Document {
             .row("Code point", code_points.join(" "))
             .row(
                 "Char code",
-                if *char_code == 0 {
-                    "unknown".to_owned()
-                } else {
+                if code_known(*char_code, &data.cap.alignment) {
                     format!("{char_code} (0x{char_code:X})")
+                } else {
+                    "unknown".to_owned()
                 },
             )
             .row("Glyph index", glyph_index.to_string())

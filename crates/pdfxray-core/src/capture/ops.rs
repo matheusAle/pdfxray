@@ -269,4 +269,21 @@ mod tests {
         );
         assert!(out.contains("3 Tr"));
     }
+
+    #[test]
+    fn only_a_tr_of_7_is_rewritten() {
+        // `7 w` has the same single operand as `7 Tr`, but only the text rendering mode changes.
+        let data = b"7 w 2 Tr";
+        let parsed = parse_ops(data);
+
+        let out = String::from_utf8(instrument(data, &parsed, "")).unwrap_or_default();
+
+        assert_eq!(
+            out,
+            "\n/PdfxrayOp << /MCID 0 >> BDC EMC\n7 w\n/PdfxrayOp << /MCID 1 >> BDC EMC\n 2 Tr\n"
+        );
+        // Smoke: the prologue comes first, before any marker.
+        let with_prologue = String::from_utf8(instrument(data, &parsed, "1 Tc\n")).unwrap_or_default();
+        assert_eq!(with_prologue.strip_prefix("1 Tc\n"), Some(out.as_str()));
+    }
 }

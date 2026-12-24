@@ -97,3 +97,54 @@ fn uneven_bleed_and_insets_have_no_single_figure_and_paper_names_ignore_orientat
     assert_eq!(landscape.page(0).unwrap().print_figures().paper_name, Some("A4"));
     assert_eq!(odd.page(0).unwrap().print_figures().paper_name, None);
 }
+
+#[test]
+fn a_paper_size_one_point_off_still_has_its_name() {
+    // PAPER_SLACK is 1 pt: 613 × 791 is US Letter (612 × 792) off by exactly 1 pt on each side.
+    let letter_ish = single_page("/MediaBox [0 0 613 791]", "", |_| {});
+
+    assert_eq!(
+        letter_ish.page(0).unwrap().print_figures().paper_name,
+        Some("US Letter")
+    );
+    // Smoke: half a point further it is no named paper.
+    let too_wide = single_page("/MediaBox [0 0 613.5 792]", "", |_| {});
+    assert_eq!(too_wide.page(0).unwrap().print_figures().paper_name, None);
+}
+
+#[test]
+fn bleed_sides_are_uniform_only_within_a_hundredth_of_a_point_of_the_left_one() {
+    // Trim [10 10 590 780] on a US Letter page. The first bleed reaches 3, 3.009, 2.995 and 3 pt
+    // beyond it: every side within 0.01 of the left one (3), though the bottom and right sides
+    // are 0.014 apart. The second is 0.01 wide on the left and 0 elsewhere: exactly 0.01 apart.
+    let near = single_page(
+        "/MediaBox [0 0 612 792] /TrimBox [10 10 590 780] /BleedBox [7 6.991 592.995 783]",
+        "",
+        |_| {},
+    );
+    let edge = single_page(
+        "/MediaBox [0 0 612 792] /TrimBox [0.01 0 612 792] /BleedBox [0 0 612 792]",
+        "",
+        |_| {},
+    );
+
+    let near = near.page(0).unwrap().print_figures();
+    let edge = edge.page(0).unwrap().print_figures();
+
+    assert_eq!(
+        (near.bleed_each_side, near.uniform_bleed),
+        (
+            Some([10.0 - 7.0, 10.0 - 6.991, 592.995 - 590.0, 783.0 - 780.0]),
+            Some(3.0)
+        )
+    );
+    assert_eq!(
+        (edge.bleed_each_side, edge.uniform_bleed),
+        (Some([0.01, 0.0, 0.0, 0.0]), None)
+    );
+    // Smoke: both pages are still US Letter.
+    assert_eq!(
+        (near.paper_name, edge.paper_name),
+        (Some("US Letter"), Some("US Letter"))
+    );
+}

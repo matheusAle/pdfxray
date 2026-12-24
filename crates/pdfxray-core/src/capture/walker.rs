@@ -170,11 +170,13 @@ fn page_content(page: &Page<'_>) -> (Vec<u8>, Vec<usize>) {
     (data, starts)
 }
 
-fn raw_ref(r: hayro_syntax::object::ObjRef) -> ObjRef {
-    ObjRef::new(
-        u32::try_from(r.obj_number).unwrap_or(0),
-        u16::try_from(r.gen_number).unwrap_or(0),
-    )
+/// `r` as pdfxray's reference, or `None` when its numbers are out of range (ISO 32000-2 §7.3.10:
+/// such a reference names no object).
+fn raw_ref(r: hayro_syntax::object::ObjRef) -> Option<ObjRef> {
+    Some(ObjRef::new(
+        u32::try_from(r.obj_number).ok()?,
+        u16::try_from(r.gen_number).ok()?,
+    ))
 }
 
 /// Number operand `i` of `v`, or 0.
@@ -694,7 +696,11 @@ impl<'a> Walker<'a> {
                 }
                 "Font" => {
                     if let Some(arr) = dict.get::<Array<'_>>(&key) {
-                        let font_ref = arr.raw_iter().next().and_then(|m| m.as_obj_ref()).map(raw_ref);
+                        let font_ref = arr
+                            .raw_iter()
+                            .next()
+                            .and_then(|m| m.as_obj_ref())
+                            .and_then(raw_ref);
                         let size = match arr.iter::<Object<'_>>().nth(1) {
                             Some(Object::Number(n)) => Some(n.as_f64()),
                             _ => None,
@@ -742,7 +748,7 @@ impl<'a> Walker<'a> {
                 _ => None,
             })
             .unwrap_or(0.0);
-        let font_ref = resources.fonts.get_ref(name.as_ref()).map(raw_ref);
+        let font_ref = resources.fonts.get_ref(name.as_ref()).and_then(raw_ref);
         let font = self
             .fonts
             .resolve(font_ref, resources.get_font(name), self.engine.settings());
@@ -890,7 +896,7 @@ impl<'a> Walker<'a> {
                 let font_gap = self.inherit_font(ix, &form_name, &mut form_resources, resources);
                 Some(FormEntry {
                     name: form_name,
-                    obj: resources.x_objects.get_ref(name.as_ref()).map(raw_ref),
+                    obj: resources.x_objects.get_ref(name.as_ref()).and_then(raw_ref),
                     decoded,
                     matrix: dict
                         .get::<[f64; 6]>(b"Matrix")

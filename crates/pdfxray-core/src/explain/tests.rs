@@ -214,3 +214,98 @@ fn every_diagnostic_code_of_this_crate_and_the_raw_layer_is_explained() {
     assert_eq!(diagnostic("not-a-code"), None);
     assert_eq!(diagnostic_codes().count(), 44 + 5 + 27 + 1 + 11);
 }
+
+#[test]
+fn operators_read_each_operand_from_its_own_position() {
+    // Each operator with the operands ISO 32000-2 gives it. Where it takes several, they all
+    // differ, so the note shows which one it read.
+    let cases: [(&str, &[&str]); 14] = [
+        ("ri", &["/Perceptual"]),
+        ("i", &["50"]),
+        ("l", &["10", "20"]),
+        ("Tw", &["3"]),
+        ("TL", &["14"]),
+        ("Ts", &["4"]),
+        ("TD", &["0", "-14"]),
+        ("'", &["(Next)"]),
+        ("d0", &["500", "0"]),
+        ("d1", &["600", "0", "10", "-20", "590", "700"]),
+        ("CS", &["/DeviceRGB"]),
+        ("G", &["0.25"]),
+        ("K", &["0.1", "0.2", "0.3", "0.4"]),
+        ("DP", &["/Pagination", "<< /Subtype /Header >>"]),
+    ];
+
+    let notes: Vec<String> = cases.iter().map(|(op, operands)| note(op, operands)).collect();
+
+    assert_eq!(
+        notes,
+        [
+            "set rendering intent: Perceptual",
+            "set flatness tolerance to 50",
+            "line to x 10, y 20",
+            "set word spacing to 3",
+            "set line spacing to 14",
+            "raise text by 4",
+            "move to x 0, y -14 and set line spacing",
+            "draw “Next”",
+            "glyph width 500 (coloured glyph)",
+            "glyph width 600 (uses current colour)",
+            "stroke colour space: DeviceRGB",
+            "stroke grey 0.25",
+            "stroke colour CMYK 0.1 0.2 0.3 0.4",
+            "marker point: Pagination with properties",
+        ]
+    );
+    // Smoke: missing operands read as `?`, and a hex string has no plain text to quote.
+    assert_eq!(note("K", &["0.1"]), "stroke colour CMYK 0.1 ? ? ?");
+    assert_eq!(note("'", &["<4E>"]), "next line, show text");
+}
+
+#[test]
+fn cm_leaves_out_turns_and_slants_of_a_millionth_of_a_degree() {
+    // 1.7453292519943298e-8 is the operand whose angle (`atan2(x, 1)` in degrees) computes to
+    // exactly 1e-6, the threshold: a turn or slant up to and including it is not mentioned. The
+    // translation keeps the matrices from being the identity.
+    let x = "1.7453292519943298e-8";
+    let minus_x = format!("-{x}");
+
+    let turned = note("cm", &["1", x, &minus_x, "1", "5", "0"]);
+    let slanted = note("cm", &["1", "0", x, "1", "5", "0"]);
+
+    assert_eq!([turned, slanted], ["place: move to 5, 0", "place: move to 5, 0"]);
+    // A move along one axis only is still a move.
+    assert_eq!(note("cm", &["1", "0", "0", "1", "0", "7"]), "place: move to 0, 7");
+    // Smoke: a real slant is mentioned.
+    assert_eq!(note("cm", &["1", "0", "1", "1", "0", "0"]), "place: skew 45°");
+}
+
+#[test]
+fn artifact_properties_written_without_spaces_still_name_the_kind() {
+    // `<</Type/Pagination/Subtype/Header>>`: a name may follow a key with no white space between.
+    assert_eq!(
+        note("BDC", &["/Artifact", "<</Type/Pagination/Subtype/Header>>"]),
+        "start artifact: Pagination Header"
+    );
+    // Smoke: a key that only begins with `Type` is not `/Type`.
+    assert_eq!(
+        note("BDC", &["/Artifact", "<< /Types /Pagination >>"]),
+        "start artifact (not real content)"
+    );
+}
+
+#[test]
+fn text_of_exactly_the_quoted_limit_is_shown_whole() {
+    // 30 characters, the longest text a note quotes uncut.
+    let thirty = "abcdefghijklmnopqrstuvwxyz0123";
+    assert_eq!(thirty.chars().count(), 30);
+
+    let shown = operator_with_text("Tj", &ops(&["<00>"]), Some(thirty));
+
+    assert_eq!(shown, "draw “abcdefghijklmnopqrstuvwxyz0123”");
+    // Smoke: one character more is cut, ending in an ellipsis within the 30.
+    assert_eq!(
+        operator_with_text("Tj", &ops(&["<00>"]), Some("abcdefghijklmnopqrstuvwxyz01234")),
+        "draw “abcdefghijklmnopqrstuvwxyz012…”"
+    );
+}

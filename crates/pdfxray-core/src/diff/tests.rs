@@ -148,5 +148,6 @@ fn output_is_byte_identical_across_runs_and_page_visit_orders() {
     }
     // Smoke: the corpus windows and every fixture pair, the registered pass included.
     assert!(count >= 30 + pdfxray_fixtures::pairs::PAIRS.len());
+    assert_eq!(count, docs.len().saturating_sub(1) + pairs.len());
     assert!(with_offset >= 1, "the global-shift pair is registered");
 }

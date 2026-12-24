@@ -191,3 +191,71 @@ fn aes_256_and_foreign_handlers_are_summarised_but_the_password_check_is_not_att
     assert_eq!(aes256.p, Some(-1));
     assert!(aes256.permissions.print && aes256.permissions.assemble);
 }
+
+#[test]
+fn a_v4_crypt_filter_length_is_read_in_bytes_up_to_32_and_in_bits_above() {
+    // Version 4 dictionaries whose stream crypt filter is RC4 (/CFM /V2) with a /Length of 16 and
+    // 32 (bytes) and 40 (bits), one whose filter does nothing (/CFM /None) and one that leaves
+    // streams to the Identity filter.
+    let cipher = |cf: &str, stmf: &str| {
+        let info = encrypted_with(&format!(
+            "<< /Filter /Standard /V 4 /R 4 /O <{OWNER}> /U <{OWNER}> /P -4 /CF << /StdCF << {cf} >> >> /StmF {stmf} /StrF {stmf} >>"
+        ))
+        .encryption()
+        .unwrap();
+        (info.algorithm, info.length_bits)
+    };
+
+    let found = [
+        cipher("/CFM /V2 /Length 16", "/StdCF"),
+        cipher("/CFM /V2 /Length 32", "/StdCF"),
+        cipher("/CFM /V2 /Length 40", "/StdCF"),
+        cipher("/CFM /None", "/StdCF"),
+        cipher("/CFM /V2 /Length 16", "/Identity"),
+    ];
+
+    assert_eq!(
+        found,
+        [
+            ("RC4 128-bit".to_owned(), 128),
+            ("RC4 256-bit".to_owned(), 256),
+            ("RC4 40-bit".to_owned(), 40),
+            ("None".to_owned(), 0),
+            ("None".to_owned(), 0),
+        ]
+    );
+    // Smoke: AES ignores the filter's /Length and reports its own key size.
+    assert_eq!(
+        cipher("/CFM /AESV2 /Length 32", "/StdCF"),
+        ("AESV2 128-bit".to_owned(), 128)
+    );
+}
+
+#[test]
+fn a_dictionary_without_p_grants_every_permission() {
+    // Revision 3 without /P: no flag is cleared, as if /P were -1 (all 32 bits set).
+    let doc = encrypted_with(&format!(
+        "<< /Filter /Standard /V 2 /R 3 /Length 128 /O <{OWNER}> /U <{OWNER}> >>"
+    ));
+
+    let info = doc.encryption().unwrap();
+
+    assert_eq!(
+        (info.p, info.permissions),
+        (
+            None,
+            pdfxray_core::Permissions {
+                print: true,
+                modify: true,
+                copy: true,
+                annotate: true,
+                fill_forms: true,
+                extract_accessibility: true,
+                assemble: true,
+                print_high_quality: true,
+            }
+        )
+    );
+    // Smoke: without /P the empty-password check has no key input, so it gives no answer.
+    assert_eq!(info.user_password_empty, None);
+}

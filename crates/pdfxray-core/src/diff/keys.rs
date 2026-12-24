@@ -490,4 +490,111 @@ mod tests {
         assert_eq!(pow_mod(3, 0), 1);
         assert_eq!(pow_mod(3, 5), 243);
     }
+
+    #[test]
+    fn reductions_reach_zero_at_exact_multiples_of_the_modulus() {
+        // The sums and products that land exactly on the modulus wrap to zero.
+        assert_eq!(add_mod(1, MODULUS - 1), 0);
+        assert_eq!(mul_mod(MODULUS, 1), 0);
+        // Smoke: one short of the modulus stays as it is.
+        assert_eq!(
+            (add_mod(1, MODULUS - 2), mul_mod(MODULUS - 1, 1)),
+            (MODULUS - 1, MODULUS - 1)
+        );
+    }
+
+    #[test]
+    fn a_nul_character_hashes_like_any_other_character() {
+        // U+0000 is a character of the text like any other: it counts, and composes.
+        let nul = hash("\0");
+        assert_eq!(nul.len, 1);
+        assert_ne!(nul, TextHash::default());
+        assert_eq!(hash("a\0").join(hash("\0b")), hash("a\0 \0b"));
+        // Smoke: where it stands matters.
+        assert_ne!(hash("\0a"), hash("a\0"));
+    }
+
+    #[test]
+    fn the_bits_of_an_identity_keep_both_hashes_and_the_length() {
+        // Identities that differ in one component only.
+        let bits = |h0, h1, len| TextHash { h: [h0, h1], len }.bits();
+        let base = bits(1, 2, 3);
+        assert_ne!(bits(9, 2, 3), base, "the first hash");
+        assert_ne!(bits(1, 9, 3), base, "the second hash");
+        assert_ne!(bits(1, 2, 9), base, "the length");
+        // Smoke: equal identities have equal bits.
+        assert_eq!(bits(1, 2, 3), base);
+    }
+
+    fn text(s: &str) -> Text {
+        let mut t = Text::empty();
+        for c in s.chars() {
+            t.push(c);
+        }
+        t
+    }
+
+    #[test]
+    fn a_text_one_character_longer_than_the_prefix_is_displayed_truncated() {
+        let x = |n: usize| "x".repeat(n);
+        assert_eq!(text(&x(PREFIX + 1)).display(), format!("{}…", x(PREFIX)));
+        // Smoke: a text exactly as long as the prefix is displayed whole.
+        assert_eq!(text(&x(PREFIX)).display(), x(PREFIX));
+    }
+
+    #[test]
+    fn a_join_that_fills_the_prefix_exactly_is_displayed_whole() {
+        // 30 + one space + 29 characters: PREFIX exactly.
+        let (a, b) = ("a".repeat(30), "b".repeat(29));
+        let mut joined = text(&a);
+        joined.join(&text(&b));
+        assert_eq!(joined.display(), format!("{a} {b}"));
+        // Smoke: joining a whole text that no longer fits truncates it, and says so.
+        let mut short = text("short");
+        short.join(&text(&"x".repeat(PREFIX)));
+        assert_eq!(short.display(), format!("short {}…", "x".repeat(PREFIX - 6)));
+    }
+
+    #[test]
+    fn boxes_are_quantised_by_rounding_to_the_quantum() {
+        let b = Rect::new(10.0, 20.9, 30.0, 41.0);
+        assert_eq!(quantised(b, BOX_QUANTUM), "5 10 15 21");
+        // Smoke: the coarser geometry quantum.
+        assert_eq!(quantised(b, GEOMETRY_QUANTUM), "3 5 8 10");
+    }
+
+    fn element(keys: Keys, placed: Option<(PageIx, Rect)>) -> ElemKey {
+        ElemKey {
+            node: NodeId::StructElem(crate::ObjRef::new(7, 0)),
+            ix: 0,
+            parent: None,
+            holds_content: true,
+            keys,
+            text: Text::empty(),
+            own_text: Text::empty(),
+            placed,
+            declared: "P".to_owned(),
+            standard: Some("P".to_owned()),
+            degraded: false,
+        }
+    }
+
+    #[test]
+    fn registering_moves_the_box_rungs_and_keeps_the_text_rungs() {
+        // Role-and-text key 1, text key 2; the box moves by (1, 2).
+        let keys = [Some(1), Some(2), Some(3), Some(4)];
+        let e = element(keys, Some((0, Rect::new(10.0, 20.0, 30.0, 40.0))));
+        let [role_box, geometry] = box_keys("P", Some(Rect::new(11.0, 22.0, 31.0, 42.0)));
+        assert_eq!(
+            registered(&[e], (1.0, 2.0)),
+            vec![[Some(1), Some(2), role_box, geometry]]
+        );
+        // Smoke: an element without a box keeps its text rungs and has no geometry.
+        let [role_box, geometry] = box_keys("P", None);
+        assert_eq!(geometry, None);
+        assert_eq!(
+            registered(&[element(keys, None)], (1.0, 2.0)),
+            vec![[Some(1), Some(2), role_box, None]]
+        );
+    }
 }

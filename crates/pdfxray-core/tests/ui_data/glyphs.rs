@@ -1,5 +1,6 @@
 //! Glyphs.
 
+use pdfxray_core::CharCode;
 use pretty_assertions::assert_eq;
 
 use super::*;
@@ -299,4 +300,77 @@ fn a_composite_font_reads_two_byte_codes_widths_and_actual_text_from_its_context
     assert_eq!((font.ascent_em, font.descent_em), (Some(0.89), Some(-0.27)));
     assert_eq!(font.width_units(65), Some(722.0));
     assert_eq!(font.width_units(900), Some(500.0), "codes outside /W use /DW");
+}
+
+/// Page resources naming `/F1` Helvetica (object 5).
+const HELVETICA_PAGE: &str = "/MediaBox [0 0 100 100] /Resources << /Font << /F1 5 0 R >> >>";
+
+fn helvetica(w: &mut PdfWriter) {
+    w.object(5, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+}
+
+#[test]
+fn on_a_degraded_page_only_a_zero_code_is_unknown() {
+    // `<0041>` (glyphs 0 and 1 of the `Tj`, op 3), then `0 0 10 re`, one operand short: the
+    // engine stops there and the page is degraded.
+    let degraded = single_page(
+        HELVETICA_PAGE,
+        "BT /F1 10 Tf 10 10 Td <0041> Tj ET 0 0 10 re f",
+        helvetica,
+    );
+    let codes = |doc: &Document| [0, 1].map(|g| doc.glyph_info(&glyph(3, g)).unwrap().char_code);
+    let code = |value: u32, hex: &str, known| CharCode {
+        value,
+        hex: hex.to_owned(),
+        bytes: 1,
+        known,
+    };
+
+    assert_eq!(codes(&degraded), [code(0, "00", false), code(65, "41", true)]);
+    // Smoke: on an exact page the code 0 is a code like any other.
+    let exact = single_page(HELVETICA_PAGE, "BT /F1 10 Tf 10 10 Td <0041> Tj ET", helvetica);
+    assert_eq!(codes(&exact), [code(0, "00", true), code(65, "41", true)]);
+}
+
+#[test]
+fn a_turned_and_scaled_glyph_is_measured_along_its_baseline() {
+    // Helvetica `H` (722 units) at 10 pt, Tz 50, Tm `1.2 1.6 -1.6 1.2`: the baseline runs along
+    // (0.6, 0.8) and text space is scaled by 2. Width 722 / 1000 x 10 x 0.5 = 3.61 pt; on the
+    // page the advance is twice that, 7.22 pt, split as (4.332, 5.776).
+    let doc = single_page(
+        HELVETICA_PAGE,
+        "BT /F1 10 Tf 50 Tz 1.2 1.6 -1.6 1.2 20 20 Tm (H) Tj ET",
+        helvetica,
+    );
+
+    let h = doc.glyph_info(&glyph(4, 0)).unwrap();
+
+    assert_eq!((h.width_units, h.width_from_font), (722.0, false));
+    assert!(near(h.width_pt, 3.61), "{}", h.width_pt);
+    assert!(
+        near(h.advance[0], 4.332) && near(h.advance[1], 5.776),
+        "{:?}",
+        h.advance
+    );
+    // Smoke: the advance is 7.22 pt long, the width times the scale.
+    assert!(near(h.advance[0].hypot(h.advance[1]), 2.0 * h.width_pt));
+}
+
+#[test]
+fn a_glyph_flattened_to_nothing_has_no_width_and_no_advance() {
+    // Tm `0 0 0 1` squashes text space's x axis to a point: the `H` (op 3) advances 0 pt.
+    let doc = single_page(
+        HELVETICA_PAGE,
+        "BT /F1 10 Tf 0 0 0 1 20 20 Tm (H) Tj ET",
+        helvetica,
+    );
+
+    let h = doc.glyph_info(&glyph(3, 0)).unwrap();
+
+    assert_eq!(
+        (h.width_units, h.width_pt, h.advance, h.width_from_font),
+        (0.0, 0.0, [0.0, 0.0], false)
+    );
+    // Smoke: the glyph is still there, with its code and text.
+    assert_eq!((h.char_code.value, h.unicode.as_deref()), (72, Some("H")));
 }

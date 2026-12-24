@@ -550,6 +550,31 @@ mod tests {
     }
 
     #[test]
+    fn a_summary_of_exactly_the_preview_length_is_not_cut() {
+        let exact = "x".repeat(VALUE_PREVIEW);
+
+        assert_eq!(truncate(&exact), exact);
+        // Smoke: one character more is cut to the preview length, then an ellipsis.
+        assert_eq!(truncate(&format!("{exact}y")), format!("{exact}\u{2026}"));
+    }
+
+    #[test]
+    fn a_stream_is_text_when_nine_bytes_in_ten_are_printable() {
+        // Ten bytes each: all text, nine text bytes and one NUL, eight text bytes and two NULs.
+        let all = b"BT (a) Tj ".to_vec();
+        let nine = b"BT (a) Tj\0".to_vec();
+        let eight = b"BT (a) T\0\0".to_vec();
+
+        let texty = [&all, &nine, &eight, &Vec::new()].map(|b| is_texty(b));
+
+        assert_eq!(texty, [true, true, false, false], "the empty stream is not text");
+        // Smoke: a stream of exactly the preview size is shown whole, a longer one is cut.
+        let full = "a".repeat(STREAM_PREVIEW);
+        assert_eq!(preview(full.as_bytes()), full);
+        assert_eq!(preview(format!("{full}b").as_bytes()), format!("{full}\u{2026}"));
+    }
+
+    #[test]
     fn containing_agrees_with_a_linear_scan_over_overlapping_spans() {
         let spans = vec![
             (0, 10, r(7)),

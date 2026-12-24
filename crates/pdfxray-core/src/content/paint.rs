@@ -294,4 +294,43 @@ mod tests {
         assert!(overlaps(&a, &Rect::new(9.9, 0.0, 20.0, 10.0)));
         assert_eq!(intersection(&a, &Rect::new(20.0, 20.0, 30.0, 30.0)).area(), 0.0);
     }
+
+    #[test]
+    fn boxes_touching_on_any_side_do_not_overlap() {
+        // A 10 x 10 box and its four neighbours sharing one edge with it.
+        let a = Rect::new(10.0, 10.0, 20.0, 20.0);
+        let neighbours = [
+            Rect::new(0.0, 10.0, 10.0, 20.0),
+            Rect::new(20.0, 10.0, 30.0, 20.0),
+            Rect::new(10.0, 0.0, 20.0, 10.0),
+            Rect::new(10.0, 20.0, 20.0, 30.0),
+        ];
+
+        let met: Vec<(bool, bool)> = neighbours
+            .iter()
+            .map(|n| (overlaps(&a, n), overlaps(n, &a)))
+            .collect();
+
+        assert_eq!(met, [(false, false); 4]);
+        // Smoke: the same neighbours moved 0.5 pt inwards do overlap.
+        let inwards = [(0.5, 0.0), (-0.5, 0.0), (0.0, 0.5), (0.0, -0.5)];
+        let moved: Vec<bool> = neighbours
+            .iter()
+            .zip(inwards)
+            .map(|(n, (dx, dy))| overlaps(&a, &Rect::new(n.x0 + dx, n.y0 + dy, n.x1 + dx, n.y1 + dy)))
+            .collect();
+        assert_eq!(moved, [true; 4]);
+    }
+
+    #[test]
+    fn union_area_of_a_box_inside_a_taller_one_is_the_taller_one() {
+        // `inner` starts higher and ends lower than `outer` over the columns they share.
+        let outer = Rect::new(0.0, 0.0, 10.0, 10.0);
+        let inner = Rect::new(2.0, 2.0, 8.0, 5.0);
+
+        assert_eq!(union_area(&[outer, inner]), 100.0);
+        assert_eq!(union_area(&[inner, outer]), 100.0);
+        // Smoke: alone, the inner box is 6 x 3.
+        assert_eq!(union_area(&[inner]), 18.0);
+    }
 }

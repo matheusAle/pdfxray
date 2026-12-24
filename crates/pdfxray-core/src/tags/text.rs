@@ -85,4 +85,12 @@ mod tests {
         assert_eq!(ellipsize("", 3), "");
         assert!(ellipsize("abcdefg", 6).ends_with('…'));
     }
+
+    #[test]
+    fn a_budget_of_nothing_leaves_only_the_ellipsis() {
+        assert_eq!(ellipsize("abc", 0), "…");
+        assert_eq!(ellipsize("abc", 1), "…");
+        // Smoke: nothing to cut gives nothing.
+        assert_eq!(ellipsize("", 0), "");
+    }
 }
