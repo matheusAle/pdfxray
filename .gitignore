@@ -20,3 +20,12 @@ node_modules/
 
 # wrangler state
 .wrangler/
+
+# coderefinery: the store is a cache measure rebuilds; config, history and decisions are committed
+/.coderefinery/*
+!/.coderefinery/config.json
+!/.coderefinery/history/
+!/.coderefinery/decisions/
+# coderefinery --per-test builds into a target/ under each crate it measures
+/crates/*/target/
+/xtask/target/

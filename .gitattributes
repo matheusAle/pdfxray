@@ -1,0 +1,2 @@
+/.coderefinery/history/*.jsonl merge=union
+/.coderefinery/decisions/*.jsonl merge=union
