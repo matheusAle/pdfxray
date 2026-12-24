@@ -156,6 +156,25 @@ mod tests {
     }
 
     #[test]
+    fn a_component_that_is_not_a_number_is_named_in_the_error() {
+        // Three parts each time; the middle one is a letter, empty, or a digit with a space.
+        let errors: Vec<String> = ["1.x.3", "1..3", "v1. 2.3"]
+            .into_iter()
+            .map(|bad| Version::parse(bad).expect_err(bad).to_string())
+            .collect();
+        assert_eq!(
+            errors,
+            [
+                "version `1.x.3` has a non-numeric component `x`",
+                "version `1..3` has a non-numeric component ``",
+                "version `v1. 2.3` has a non-numeric component ` 2`",
+            ]
+        );
+        // Smoke: a part with leading zeros is still a number.
+        assert_eq!(Version::parse("1.02.3").expect("zeros").to_string(), "1.2.3");
+    }
+
+    #[test]
     fn same_core_ignores_the_prerelease() {
         let a = Version::parse("1.2.3-rc.1").expect("a");
         let b = Version::parse("1.2.3").expect("b");

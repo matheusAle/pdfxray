@@ -224,8 +224,11 @@ mod tests {
     use super::*;
     use crate::test_util::TempDir;
 
-    /// Every entry of `archive`: path, kind, mode, mtime, owner and contents.
-    fn read_back(archive: &Path) -> Vec<(String, char, u32, u64, u64, String)> {
+    /// One archive entry: path, kind, mode, mtime, owner `(uid, gid)` and contents.
+    type Archived = (String, char, u32, u64, (u64, u64), String);
+
+    /// Every entry of `archive`.
+    fn read_back(archive: &Path) -> Vec<Archived> {
         let file = fs::File::open(archive).expect("open");
         let mut tar = tar::Archive::new(GzDecoder::new(file));
         tar.entries()
@@ -241,7 +244,7 @@ mod tests {
                     kind,
                     header.mode().expect("mode"),
                     header.mtime().expect("mtime"),
-                    header.uid().expect("uid"),
+                    (header.uid().expect("uid"), header.gid().expect("gid")),
                     text,
                 )
             })
@@ -268,20 +271,28 @@ mod tests {
         let top = "pdfxray-1.2.3-linux-x86_64";
         write_archive(&archive, top, &members(&root, &cli, &app, &notice), 1_700_000_000).expect("write");
 
+        // Every entry belongs to root:root (uid 0, gid 0), whoever built the archive.
         let entry = |path: &str, kind, mode, text: &str| {
             (
                 format!("{top}/{path}"),
                 kind,
                 mode,
                 1_700_000_000,
-                0,
+                (0, 0),
                 text.to_owned(),
             )
         };
         assert_eq!(
             read_back(&archive),
             [
-                (format!("{top}/"), 'd', 0o755, 1_700_000_000, 0, String::new()),
+                (
+                    format!("{top}/"),
+                    'd',
+                    0o755,
+                    1_700_000_000,
+                    (0, 0),
+                    String::new()
+                ),
                 entry("bin/", 'd', 0o755, ""),
                 entry("share/", 'd', 0o755, ""),
                 entry("share/applications/", 'd', 0o755, ""),

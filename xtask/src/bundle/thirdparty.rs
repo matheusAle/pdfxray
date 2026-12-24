@@ -270,7 +270,8 @@ mod tests {
     use crate::test_util::TempDir;
 
     /// app -> {dep-a (normal), dev-only (dev)}; dep-a -> {dep-b (normal), build-only (build)};
-    /// cli -> dep-b, pdfxray-core (workspace); core -> dep-c. `unreachable` is in nobody's closure.
+    /// cli -> dep-b, pdfxray-core (workspace); core -> dep-c. xtask (workspace, not shipped) ->
+    /// unreachable (normal), so `unreachable` is in no shipped binary's closure.
     fn sample(root: &Path) -> String {
         let pkg = |name: &str, version: &str, license: &str, extra: &str| {
             let manifest = root.join(format!("{name}-{version}")).join("Cargo.toml");
@@ -283,6 +284,7 @@ mod tests {
             pkg("pdfxray-app", "0.1.0", r#""license":"MIT""#, ""),
             pkg("pdfxray-cli", "0.1.0", r#""license":"MIT""#, ""),
             pkg("pdfxray-core", "0.1.0", r#""license":"MIT""#, ""),
+            pkg("xtask", "0.1.0", r#""license":"MIT""#, ""),
             pkg(
                 "dep-a",
                 "1.0.0",
@@ -319,6 +321,10 @@ mod tests {
                 dep("dep-c 0.3.0", "null")
             ),
             format!(
+                r#"{{"id":"xtask 0.1.0","deps":[{}]}}"#,
+                dep("unreachable 1.0.0", "null")
+            ),
+            format!(
                 r#"{{"id":"dep-a 1.0.0","deps":[{},{}]}}"#,
                 dep("dep-b 2.1.0", "null"),
                 dep("build-only 1.0.0", r#""build""#)
@@ -329,7 +335,7 @@ mod tests {
         ]
         .join(",");
         format!(
-            r#"{{"packages":[{packages}],"workspace_members":["pdfxray-app 0.1.0","pdfxray-cli 0.1.0","pdfxray-core 0.1.0"],"resolve":{{"nodes":[{nodes}]}},"target_directory":"/t"}}"#
+            r#"{{"packages":[{packages}],"workspace_members":["pdfxray-app 0.1.0","pdfxray-cli 0.1.0","pdfxray-core 0.1.0","xtask 0.1.0"],"resolve":{{"nodes":[{nodes}]}},"target_directory":"/t"}}"#
         )
     }
 
@@ -337,6 +343,7 @@ mod tests {
         tmp.write("dep-a-1.0.0/LICENSE-MIT", b"MIT text for a\n");
         tmp.write("dep-a-1.0.0/LICENSE-APACHE", b"Apache text\n");
         tmp.write("dep-a-1.0.0/src/lib.rs", b"// not a license");
+        tmp.write("dep-a-1.0.0/README.md", b"not a license either");
         tmp.write("dep-b-1.0.0/LICENSE", b"Apache text\n\n"); // same as dep-a's, modulo whitespace
         tmp.write("dep-c-0.3.0/LICENSE.txt", b"Custom terms");
     }
@@ -350,12 +357,28 @@ mod tests {
             .iter()
             .map(|p| format!("{} {}", p.name, p.version))
             .collect();
-        // workspace crates, dev/build-only and unreachable crates are out; both dep-b versions in
+        // workspace crates, dev/build-only crates and xtask's dependency are out; both dep-b
+        // versions are in
         assert_eq!(
             names,
             ["dep-a 1.0.0", "dep-b 1.0.0", "dep-b 2.1.0", "dep-c 0.3.0"]
         );
         assert_eq!(doc.target_directory, Path::new("/t"));
+        // Smoke: a crates.io package that is also named `pdfxray-cli` (id `xtask 0.1.0`, not a
+        // workspace member) is no root either: neither it nor its dependency is listed.
+        let json = sample(tmp.path())
+            .replace(r#""name":"xtask""#, r#""name":"pdfxray-cli""#)
+            .replace(r#","xtask 0.1.0"]"#, "]");
+        let outside = Metadata::parse(json.as_bytes()).expect("parse");
+        let names: Vec<_> = outside
+            .shipped_dependencies()
+            .iter()
+            .map(|p| format!("{} {}", p.name, p.version))
+            .collect();
+        assert_eq!(
+            names,
+            ["dep-a 1.0.0", "dep-b 1.0.0", "dep-b 2.1.0", "dep-c 0.3.0"]
+        );
     }
 
     #[test]
@@ -371,17 +394,23 @@ mod tests {
                     e.name.as_str(),
                     e.version.as_str(),
                     e.license.as_str(),
-                    e.texts.len(),
+                    e.texts.iter().map(String::as_str).collect::<Vec<_>>(),
                 )
             })
             .collect();
+        // dep-a's README.md and src/ are not license files; dep-b 2.1.0 has no sources on disk
         assert_eq!(
             summary,
             [
-                ("dep-a", "1.0.0", "MIT OR Apache-2.0", 2),
-                ("dep-b", "1.0.0", "Zlib", 1),
-                ("dep-b", "2.1.0", "Zlib", 0),
-                ("dep-c", "0.3.0", "SEE LICENSE FILE", 1),
+                (
+                    "dep-a",
+                    "1.0.0",
+                    "MIT OR Apache-2.0",
+                    vec!["Apache text", "MIT text for a"]
+                ),
+                ("dep-b", "1.0.0", "Zlib", vec!["Apache text"]),
+                ("dep-b", "2.1.0", "Zlib", vec![]),
+                ("dep-c", "0.3.0", "SEE LICENSE FILE", vec!["Custom terms"]),
             ]
         );
         assert_eq!(entries[0].repository.as_deref(), Some("https://example.com/a"));

@@ -156,6 +156,24 @@ mod tests {
     }
 
     #[test]
+    fn an_entry_with_an_empty_body_at_the_end_of_the_file_is_found() {
+        // `icns`, a length, then one `ic10` entry of 8 bytes: its header and no body. The entry
+        // ends exactly at the end of the 16-byte file.
+        let mut icns = b"icns".to_vec();
+        icns.extend_from_slice(&16u32.to_be_bytes());
+        icns.extend_from_slice(b"ic10");
+        icns.extend_from_slice(&8u32.to_be_bytes());
+
+        assert_eq!(icns_entry(&icns, b"ic10").expect("empty ic10"), b"");
+        // Smoke: an entry that claims 7 bytes, shorter than its own header, is corrupt.
+        icns[12..16].copy_from_slice(&7u32.to_be_bytes());
+        assert_eq!(
+            icns_entry(&icns, b"ic10").expect_err("corrupt").to_string(),
+            "corrupt icns entry at byte 8"
+        );
+    }
+
+    #[test]
     fn committed_assets_are_complete_and_agree() {
         let root = crate::paths::workspace_root().expect("root");
         let icon_dir = crate::paths::icon_assets_dir(&root);

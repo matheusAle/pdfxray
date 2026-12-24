@@ -254,13 +254,15 @@ fn on_page_only(
 
 #[cfg(test)]
 mod tests {
-    use pdfxray_core::Document;
+    use pdfxray_core::diff::{Confidence, PairKind, Residue, SideInfo, TOLERANCE};
+    use pdfxray_core::{Document, NodeId, ObjRef};
     use pretty_assertions::assert_eq;
 
     use super::*;
 
-    fn drop_alt() -> Pairing {
-        let (a, b) = pdfxray_fixtures::pairs::pair("drop-alt");
+    /// The pairing of the committed comparison pair `name`.
+    fn pairing(name: &str) -> Pairing {
+        let (a, b) = pdfxray_fixtures::pairs::pair(name);
         let open = |p: &std::path::Path| Document::open(p).unwrap_or_else(|e| panic!("{e}"));
         pdfxray_core::diff::pair(&open(&a), &open(&b))
     }
@@ -279,9 +281,344 @@ mod tests {
             .map(|d| d.core.introduced.iter().map(|c| c.code.clone()).collect())
     }
 
+    /// The listed element pairs, by text.
+    fn texts(out: &DiffOutput<'_>) -> Option<Vec<String>> {
+        out.pairs
+            .as_ref()
+            .map(|v| v.iter().map(|x| x.text.clone()).collect())
+    }
+
+    /// The listed page pairs, with the residue each shows.
+    fn page_pairs(out: &DiffOutput<'_>) -> Vec<(Option<PageIx>, Option<PageIx>, Option<Residue>)> {
+        out.pages.iter().map(|m| (m.a, m.b, m.residue.copied())).collect()
+    }
+
+    fn strings(xs: &[&str]) -> Vec<String> {
+        xs.iter().map(|&s| s.to_owned()).collect()
+    }
+
+    /// An element pair of the hand-built pairing, named by `text`. A side has the element when it
+    /// has a page for it.
+    fn element(text: &str, status: Status, page_a: Option<PageIx>, page_b: Option<PageIx>) -> Pair {
+        let node = |page: Option<PageIx>| page.map(|_| NodeId::StructElem(ObjRef::new(1, 0)));
+        Pair {
+            kind: PairKind::Element,
+            status,
+            a: node(page_a),
+            b: node(page_b),
+            role: "P".to_owned(),
+            text: text.to_owned(),
+            page_a,
+            page_b,
+            bbox_a: None,
+            bbox_b: None,
+            delta: None,
+            reordered: false,
+            changed: Vec::new(),
+            rows: Vec::new(),
+            confidence: Confidence {
+                rung: None,
+                method: None,
+                unicode_a: None,
+                unicode_b: None,
+                degraded_a: false,
+                degraded_b: false,
+            },
+        }
+    }
+
+    /// A finding B introduced, named by its code.
+    fn finding(code: &str, on: Anchor) -> FindingChange {
+        FindingChange {
+            code: code.to_owned(),
+            severity: None,
+            message: String::new(),
+            on,
+        }
+    }
+
+    fn side(name: &str, pages: usize) -> SideInfo {
+        SideInfo {
+            name: name.to_owned(),
+            pages,
+            elements: 0,
+            structure_only: false,
+            degraded_pages: Vec::new(),
+        }
+    }
+
+    /// A pairing no fixture produces: elements that cross pages, and findings on pages and on the
+    /// document. A has 4 pages, B has 3. A's page 1 and page 3 are gone from B, A's page 2 is
+    /// B's page 1, and B's page 2 is new. No page paints anything outside the structure tree.
+    ///
+    /// | pair        | A page | B page |
+    /// |-------------|--------|--------|
+    /// | `kept`      | 0      | 0      |
+    /// | `moved-up`  | 2      | 0      |
+    /// | `dropped-0` | 0      | -      |
+    /// | `dropped-2` | 2      | -      |
+    /// | `added-1`   | -      | 1      |
+    ///
+    /// B introduces one finding on the document, one on each page pair, and one on `added-1`.
+    fn crossings() -> Pairing {
+        let page = |a: Option<PageIx>, b: Option<PageIx>| PageMatch {
+            a,
+            b,
+            pairs: 0,
+            residue: Residue::default(),
+        };
+        let on_page = |a, b| Anchor::Page { a, b };
+        Pairing {
+            pairs: vec![
+                element("kept", Status::Same, Some(0), Some(0)),
+                element("moved-up", Status::Moved, Some(2), Some(0)),
+                element("dropped-0", Status::Removed, Some(0), None),
+                element("dropped-2", Status::Removed, Some(2), None),
+                element("added-1", Status::Added, None, Some(1)),
+            ],
+            pages: vec![
+                page(Some(0), Some(0)),
+                page(Some(1), None),
+                page(Some(2), Some(1)),
+                page(None, Some(2)),
+                page(Some(3), None),
+            ],
+            offset: None,
+            tolerance: TOLERANCE,
+            sides: Sides {
+                a: side("a.pdf", 4),
+                b: side("b.pdf", 3),
+            },
+            notes: Vec::new(),
+            diagnostics: DiagnosticsDiff {
+                core: FindingsDiff {
+                    fixed: Vec::new(),
+                    introduced: vec![
+                        finding("on-document", Anchor::Document),
+                        finding("on-page-0", on_page(Some(0), Some(0))),
+                        finding("on-page-1", on_page(Some(1), None)),
+                        finding("on-page-2", on_page(Some(2), Some(1))),
+                        finding("on-new-page", on_page(None, Some(2))),
+                        finding("on-page-3", on_page(Some(3), None)),
+                        finding(
+                            "on-added-1",
+                            Anchor::Element {
+                                pair: 4,
+                                a: None,
+                                b: Some(NodeId::StructElem(ObjRef::new(1, 0))),
+                            },
+                        ),
+                    ],
+                    unchanged: 0,
+                },
+                validation: ValidationDiff::NotRun,
+            },
+        }
+    }
+
+    #[test]
+    fn a_page_pair_changes_by_what_its_scope_looks_at() {
+        // Paired pages paint six items outside the structure tree each; `only_a` and `only_b`
+        // count the ones the other side lacks. The pages one side has alone are blank.
+        let ink = |only_a, only_b| Residue {
+            a: 6,
+            b: 6,
+            only_a,
+            only_b,
+        };
+        let page = |a, b, residue| PageMatch {
+            a,
+            b,
+            pairs: 2,
+            residue,
+        };
+        let cases = [
+            ("same page, same ink", page(Some(0), Some(0), ink(0, 0))),
+            ("renumbered, same ink", page(Some(1), Some(2), ink(0, 0))),
+            ("blank page only B has", page(None, Some(1), Residue::default())),
+            ("blank page only A has", page(Some(1), None, Residue::default())),
+            ("one item only A paints", page(Some(0), Some(0), ink(1, 0))),
+            ("one item only B paints", page(Some(0), Some(0), ink(0, 1))),
+        ];
+        let scopes = [ScopeArg::All, ScopeArg::Tags, ScopeArg::Ink];
+        let changed: Vec<(&str, [bool; 3])> = cases
+            .iter()
+            .map(|(name, m)| (*name, scopes.map(|s| page_changed(m, s))))
+            .collect();
+        // Columns: all, tags, ink.
+        assert_eq!(
+            changed,
+            vec![
+                ("same page, same ink", [false, false, false]),
+                ("renumbered, same ink", [true, true, false]),
+                ("blank page only B has", [true, true, true]),
+                ("blank page only A has", [true, true, true]),
+                ("one item only A paints", [true, false, true]),
+                ("one item only B paints", [true, false, true]),
+            ]
+        );
+        // Smoke: under `all` a page pair changed exactly when the core calls it changed.
+        let core: Vec<(&str, bool)> = cases.iter().map(|(name, m)| (*name, !m.is_unchanged())).collect();
+        let all: Vec<(&str, bool)> = changed.iter().map(|(name, c)| (*name, c[0])).collect();
+        assert_eq!(all, core);
+    }
+
+    #[test]
+    fn a_page_keeps_its_own_pairs_page_and_findings() {
+        // See `crossings` for the layout. Each page of A is asked for in turn, every pair shown.
+        let p = crossings();
+        let on = |n| {
+            let out = narrow(
+                &p,
+                DiffView {
+                    scope: ScopeArg::All,
+                    page: Some(n),
+                    include_unchanged: true,
+                },
+                None,
+            );
+            let pages: Vec<_> = page_pairs(&out).into_iter().map(|(a, b, _)| (a, b)).collect();
+            (texts(&out), pages, codes(&out))
+        };
+        assert_eq!(
+            (0..4).map(on).collect::<Vec<_>>(),
+            vec![
+                // B's page 0 is page 0's partner, but `moved-up` belongs to A's page 2.
+                (
+                    Some(strings(&["kept", "dropped-0"])),
+                    vec![(Some(0), Some(0))],
+                    Some(strings(&["on-page-0"])),
+                ),
+                // Gone from B: no partner, so nothing B alone has comes along.
+                (Some(vec![]), vec![(Some(1), None)], Some(strings(&["on-page-1"]))),
+                // B's page 1 is the partner: what B added there comes along, with its finding.
+                (
+                    Some(strings(&["moved-up", "dropped-2", "added-1"])),
+                    vec![(Some(2), Some(1))],
+                    Some(strings(&["on-page-2", "on-added-1"])),
+                ),
+                (Some(vec![]), vec![(Some(3), None)], Some(strings(&["on-page-3"]))),
+            ]
+        );
+        // Smoke: without a page every pair and every finding is shown, the document's included.
+        let whole = narrow(
+            &p,
+            DiffView {
+                scope: ScopeArg::All,
+                page: None,
+                include_unchanged: true,
+            },
+            None,
+        );
+        assert_eq!(
+            texts(&whole),
+            Some(strings(&[
+                "kept",
+                "moved-up",
+                "dropped-0",
+                "dropped-2",
+                "added-1"
+            ]))
+        );
+        assert_eq!(
+            codes(&whole),
+            Some(strings(&[
+                "on-document",
+                "on-page-0",
+                "on-page-1",
+                "on-page-2",
+                "on-new-page",
+                "on-page-3",
+                "on-added-1",
+            ]))
+        );
+    }
+
+    #[test]
+    fn tags_differ_on_a_changed_pair_alone_and_list_only_that_pair() {
+        // drop-alt: B's figure on page 0 lost its /Alt; its 25 elements pair one to one on the
+        // same pages, and no page paints anything different outside the structure tree.
+        let p = pairing("drop-alt");
+        let tags = narrow(&p, view(ScopeArg::Tags, None), None);
+        assert!(!tags.identical, "a modified pair makes the tags differ");
+        assert_eq!(
+            tags.summary,
+            Some(Summary {
+                same: 24,
+                modified: 1,
+                ..Summary::default()
+            })
+        );
+        let pairs: Option<Vec<(&str, Status)>> = tags
+            .pairs
+            .as_ref()
+            .map(|v| v.iter().map(|x| (x.role.as_str(), x.status)).collect());
+        assert_eq!(pairs, Some(vec![("Figure", Status::Modified)]));
+        assert_eq!(page_pairs(&tags), vec![]);
+        // Smoke: the ink alone did not change, so `ink` finds the files identical.
+        let ink = narrow(&p, view(ScopeArg::Ink, None), None);
+        assert!(ink.identical, "the ink of drop-alt is unchanged");
+        assert_eq!((texts(&ink), page_pairs(&ink)), (None, vec![]));
+    }
+
+    #[test]
+    fn each_scope_lists_the_page_pairs_it_sees_change() {
+        // insert-page: B gains a page at index 1. A's pages 1 and 2 become B's 2 and 3, and the
+        // footer's page number is the one item each side paints alone there. Every page paints
+        // six items outside the structure tree; the inserted page's six are B's alone.
+        let p = pairing("insert-page");
+        let renumbered = Residue {
+            a: 6,
+            b: 6,
+            only_a: 1,
+            only_b: 1,
+        };
+        let inserted = Residue {
+            a: 0,
+            b: 6,
+            only_a: 0,
+            only_b: 6,
+        };
+        let listed = |scope| page_pairs(&narrow(&p, view(scope, None), None));
+        let with_ink = vec![
+            (None, Some(1), Some(inserted)),
+            (Some(1), Some(2), Some(renumbered)),
+            (Some(2), Some(3), Some(renumbered)),
+        ];
+        assert_eq!(listed(ScopeArg::All), with_ink);
+        assert_eq!(listed(ScopeArg::Ink), with_ink);
+        assert_eq!(
+            listed(ScopeArg::Tags),
+            vec![
+                (None, Some(1), None),
+                (Some(1), Some(2), None),
+                (Some(2), Some(3), None)
+            ]
+        );
+        // Smoke: asking for unchanged pages adds page 0, which changed in no way.
+        let every = narrow(
+            &p,
+            DiffView {
+                scope: ScopeArg::All,
+                page: None,
+                include_unchanged: true,
+            },
+            None,
+        );
+        let same = Residue {
+            a: 6,
+            b: 6,
+            only_a: 0,
+            only_b: 0,
+        };
+        let mut all_pages = vec![(Some(0), Some(0), Some(same))];
+        all_pages.extend(with_ink);
+        assert_eq!(page_pairs(&every), all_pages);
+    }
+
     #[test]
     fn diagnostics_follow_the_scope_and_the_page() {
-        let p = drop_alt();
+        let p = pairing("drop-alt");
         // The figure that lost its /Alt is on page 0.
         let whole = narrow(&p, view(ScopeArg::All, None), None);
         assert_eq!(codes(&whole), Some(vec!["figure-alt-missing".to_owned()]));

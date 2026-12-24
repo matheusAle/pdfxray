@@ -419,6 +419,34 @@ mod tests {
     }
 
     #[test]
+    fn an_archive_one_byte_longer_than_its_pin_is_a_size_mismatch() {
+        // The pin is 20 bytes; the server sends them with one trailing byte. The check comes
+        // before unpacking, so the bytes need not be a real `.tar.xz`.
+        let archive = b"twenty archive bytes";
+        let pin = Pin {
+            version: "2.99.0",
+            url: "https://x.test/Sparkle-2.99.0.tar.xz",
+            sha256: leak(sha256_hex(archive)),
+            size: archive.len() as u64,
+            binary_sha256: leak(sha256_hex(BINARY)),
+            binary_size: BINARY.len() as u64,
+        };
+        let dir = TempDir::new("sparkle-one-byte-long");
+        let dest = dir.path().join("dest");
+        let mut longer = archive.to_vec();
+        longer.push(0);
+
+        let err = install(&dest, &pin, &FakeDownloader::new(&longer)).expect_err("rejected");
+
+        assert_eq!(
+            format!("{err:#}"),
+            "https://x.test/Sparkle-2.99.0.tar.xz: size mismatch: expected 20 bytes, found 21"
+        );
+        // Smoke: nothing is installed or left staged.
+        assert_eq!(names(&dest), Vec::<String>::new());
+    }
+
+    #[test]
     fn a_framework_binary_that_differs_from_its_pin_is_rejected() {
         let dir = TempDir::new("sparkle-bad-binary");
         let (pin, archive) = fake_release(&dir, b"an evil framework binary of other size", None);

@@ -388,6 +388,35 @@ mod tests {
     }
 
     #[test]
+    fn a_file_renamed_away_from_an_isartor_original_is_flagged() {
+        // Two files on disk with matching hashes and clean paths; the manifest says `a.pdf` came
+        // from the upstream `Isartor test files/` folder, `b.pdf` from `PDF_UA-1/`.
+        let dir = TempDir::new("vendored-isartor-origin");
+        let manifest = entry("a.pdf", b"aaa").replace(
+            "original_path = \"a.pdf\"",
+            "original_path = \"Isartor test files/PDFA-1b/a.pdf\"",
+        ) + &entry("b.pdf", b"bbb")
+            .replace("original_path = \"b.pdf\"", "original_path = \"PDF_UA-1/b.pdf\"");
+        dir.write("manifest.toml", manifest.as_bytes());
+        dir.write("a.pdf", b"aaa");
+        dir.write("b.pdf", b"bbb");
+
+        let report = verify_tree(dir.path()).expect("verify");
+
+        assert_eq!(
+            report,
+            VendoredReport {
+                checked: 2,
+                problems: vec![Problem::Forbidden("a.pdf".to_owned())],
+            }
+        );
+        // Smoke: once `a.pdf`'s upstream path is clean too, the same tree has no problems.
+        let clean = manifest.replace("Isartor test files/PDFA-1b/a.pdf", "PDF_UA-1/a.pdf");
+        dir.write("manifest.toml", clean.as_bytes());
+        assert_eq!(verify_tree(dir.path()).expect("verify").problems, vec![]);
+    }
+
+    #[test]
     fn empty_isartor_directory_is_flagged() {
         let dir = tree(&[("ok.pdf", b"ok")]);
         fs::create_dir_all(dir.path().join("Isartor test files")).expect("mkdir");

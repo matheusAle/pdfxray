@@ -417,6 +417,26 @@ mod tests {
     }
 
     #[test]
+    fn exit_zero_with_a_report_is_the_report() {
+        // veraPDF exits 0 when the document is compliant; the report has 365 passed checks.
+        let xml = include_str!("../tests/data/ua1-compliant.xml");
+        let report = interpret(&captured(0, xml, "")).expect("exit 0 carries a report");
+        assert_eq!(
+            (
+                report.profile.as_str(),
+                report.compliant,
+                report.checks_passed,
+                report.checks_failed,
+                report.findings
+            ),
+            ("PDF/UA-1 validation profile", true, 365, 0, vec![])
+        );
+        // Smoke: exit 0 without a report is a report error, not an empty report.
+        let err = interpret(&captured(0, "", "")).expect_err("no report");
+        assert_eq!(format!("{err:?}"), "Report(NoValidationReport)");
+    }
+
+    #[test]
     fn unreadable_input_never_spawns() {
         let vera = VeraPdf {
             java: PathBuf::from("/definitely/not/java"),

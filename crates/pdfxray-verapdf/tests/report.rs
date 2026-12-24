@@ -443,3 +443,90 @@ fn bad_input_is_a_typed_error() {
         })
     );
 }
+
+#[test]
+fn the_version_is_the_core_release_whatever_the_other_components_say() {
+    // Three release details; the core one is listed last and carries its own version.
+    let build = r#"<buildInformation>
+<releaseDetails id="apps" version="9.0.1"></releaseDetails>
+<releaseDetails id="validation-model" version="9.0.2"></releaseDetails>
+<releaseDetails id="core" version="1.30.3"></releaseDetails>
+</buildInformation><jobs>"#;
+    let xml = synthetic("").replace("<jobs>", build);
+    let report = parse_report(&xml).expect("parses");
+    assert_eq!(report.verapdf_version.as_deref(), Some("1.30.3"));
+    // Smoke: without a core release the version is unknown.
+    let no_core = xml.replace(r#"id="core""#, r#"id="other""#);
+    assert_eq!(parse_report(&no_core).expect("parses").verapdf_version, None);
+}
+
+#[test]
+fn missing_counters_and_test_numbers_read_as_zero() {
+    // `details` without passedChecks/failedChecks, and a rule without testNumber.
+    let xml = r#"<report><jobs><job><validationReport profileName="P" isCompliant="false"><details>
+<rule specification="S" clause="1"><description>d</description><object>O</object>
+<check status="failed"><context>root</context></check></rule>
+</details></validationReport></job></jobs></report>"#;
+    let report = parse_report(xml).expect("parses");
+    assert_eq!(
+        (
+            report.checks_passed,
+            report.checks_failed,
+            report.findings.iter().map(|f| f.rule.clone()).collect::<Vec<_>>()
+        ),
+        (0, 0, vec![rule("S", "1", 0)])
+    );
+    // Smoke: counters that are present are read as given.
+    let counted = parse_report(&synthetic("")).expect("parses");
+    assert_eq!((counted.checks_passed, counted.checks_failed), (1, 1));
+}
+
+#[test]
+fn only_the_first_task_exception_is_surfaced() {
+    // A job that failed twice: a PARSE exception, then a VALIDATE one.
+    let xml = r#"<report><jobs><job>
+<taskException type="PARSE"><exceptionMessage>first failure</exceptionMessage></taskException>
+<taskException type="VALIDATE"><exceptionMessage>second failure</exceptionMessage></taskException>
+</job></jobs></report>"#;
+    assert_eq!(
+        parse_report(xml),
+        Err(ParseError::JobFailed {
+            kind: "PARSE".to_owned(),
+            message: "first failure".to_owned(),
+        })
+    );
+    // Smoke: the second exception alone is surfaced.
+    let second = xml.replace(
+        r#"<taskException type="PARSE"><exceptionMessage>first failure</exceptionMessage></taskException>"#,
+        "",
+    );
+    assert_eq!(
+        parse_report(&second),
+        Err(ParseError::JobFailed {
+            kind: "VALIDATE".to_owned(),
+            message: "second failure".to_owned(),
+        })
+    );
+}
+
+#[test]
+fn a_task_exception_after_a_validation_report_is_not_the_job_failure() {
+    // A `validationReport` that names no profile, followed by a task exception: the job did
+    // produce a report, so the exception is not why the report is unusable.
+    let xml = r#"<report><jobs><job>
+<validationReport isCompliant="false"><details passedChecks="1" failedChecks="0"></details></validationReport>
+<taskException type="FEATURE"><exceptionMessage>late failure</exceptionMessage></taskException>
+</job></jobs></report>"#;
+    assert_eq!(parse_report(xml), Err(ParseError::NoValidationReport));
+    // Smoke: the same exception before any validation report is the job failure.
+    let before = r#"<report><jobs><job>
+<taskException type="FEATURE"><exceptionMessage>late failure</exceptionMessage></taskException>
+</job></jobs></report>"#;
+    assert_eq!(
+        parse_report(before),
+        Err(ParseError::JobFailed {
+            kind: "FEATURE".to_owned(),
+            message: "late failure".to_owned(),
+        })
+    );
+}

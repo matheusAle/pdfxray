@@ -342,6 +342,27 @@ mod tests {
     }
 
     #[test]
+    fn a_body_one_byte_longer_than_its_pin_is_a_size_mismatch() {
+        // The pin is the 4 bytes `good`; the server sends `good!`, 5 bytes.
+        let dir = TempDir::new("fetch-long");
+        let entry = plain_entry("long", "https://x.test/long.pdf", b"good");
+        let mut fake = FakeDownloader::default();
+        fake.bodies.insert(entry.url.clone(), b"good!".to_vec());
+
+        let report = fetch_entries(&[&entry], dir.path(), &fake);
+
+        assert_eq!(
+            printed(&report),
+            vec![(
+                "long".to_owned(),
+                Err("https://x.test/long.pdf: size mismatch: expected 4 bytes, found 5".to_owned())
+            )]
+        );
+        // Smoke: nothing is cached for the rejected body.
+        assert!(!dir.path().join("long").exists());
+    }
+
+    #[test]
     fn corrupt_cache_file_is_replaced() {
         let dir = TempDir::new("fetch-heal");
         let entry = plain_entry("heal", "https://x.test/heal.pdf", b"good");
@@ -409,6 +430,71 @@ mod tests {
         );
         assert!(messages[1].contains("sha256 mismatch"), "{messages:?}");
         assert!(!dir.path().join("wrong").exists());
+    }
+
+    #[test]
+    fn an_archive_one_byte_longer_than_its_pin_is_a_size_mismatch() {
+        // The pin is the zip as built; the server sends it with one trailing byte.
+        let dir = TempDir::new("fetch-zip-long");
+        let archive = zip_of(&[("s/a.pdf", b"AAA")]);
+        let url = "https://x.test/suite.zip";
+        let a = member_entry("zip-a", url, &archive, "s/a.pdf", b"AAA");
+        let mut fake = FakeDownloader::default();
+        let mut longer = archive.clone();
+        longer.push(0);
+        fake.bodies.insert(url.to_owned(), longer);
+
+        let report = fetch_entries(&[&a], dir.path(), &fake);
+
+        let n = archive.len();
+        assert_eq!(
+            printed(&report),
+            vec![(
+                "zip-a".to_owned(),
+                Err(format!(
+                    "archive {url}: {url}: size mismatch: expected {n} bytes, found {}",
+                    n + 1
+                ))
+            )]
+        );
+        // Smoke: no member was extracted.
+        assert!(!dir.path().join("zip-a").exists());
+    }
+
+    /// `archive` with the uncompressed size of its first member rewritten to `size`, in both the
+    /// local header and the central directory.
+    fn with_declared_size(mut archive: Vec<u8>, size: u32) -> Vec<u8> {
+        let central = archive
+            .windows(4)
+            .position(|w| w == b"PK\x01\x02")
+            .expect("central directory");
+        archive[22..26].copy_from_slice(&size.to_le_bytes());
+        archive[central + 24..central + 28].copy_from_slice(&size.to_le_bytes());
+        archive
+    }
+
+    #[test]
+    fn a_member_longer_than_its_header_says_is_not_cut_to_the_pin() {
+        // The pin is `AAA` (3 bytes). The stored member holds `AAAB` (4 bytes) but its headers
+        // claim 3, so its first 3 bytes match the pin.
+        let dir = TempDir::new("fetch-zip-understated");
+        let archive = with_declared_size(zip_of(&[("s/a.pdf", b"AAAB")]), 3);
+        let url = "https://x.test/suite.zip";
+        let a = member_entry("zip-a", url, &archive, "s/a.pdf", b"AAA");
+        let mut fake = FakeDownloader::default();
+        fake.bodies.insert(url.to_owned(), archive);
+
+        let report = fetch_entries(&[&a], dir.path(), &fake);
+
+        assert_eq!(
+            printed(&report),
+            vec![(
+                "zip-a".to_owned(),
+                Err("reading `s/a.pdf`: File is larger than its declared uncompressed size".to_owned())
+            )]
+        );
+        // Smoke: the truncated prefix was not cached as if it were the pinned file.
+        assert!(!dir.path().join("zip-a").exists());
     }
 
     #[test]

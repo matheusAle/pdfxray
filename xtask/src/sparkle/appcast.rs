@@ -184,4 +184,19 @@ mod tests {
         assert!(text.ends_with(" +0000") && text.contains(" 20"), "{text}");
         assert_eq!(text.len(), "Sat, 31 Oct 2026 12:00:00 +0000".len());
     }
+
+    #[test]
+    fn the_first_of_march_is_dated_right_outside_the_2000s() {
+        // The algorithm's years start on 1 March, and its 400-year eras on 1 March 2000: 1970 is
+        // in the fourth century of the previous era, 2100 in the second of this one.
+        assert_eq!(
+            [rfc822(5_097_600), rfc822(4_107_542_400)],
+            [
+                "Sun, 01 Mar 1970 00:00:00 +0000",
+                "Mon, 01 Mar 2100 00:00:00 +0000"
+            ]
+        );
+        // Smoke: the second before is still February.
+        assert_eq!(rfc822(5_097_599), "Sat, 28 Feb 1970 23:59:59 +0000");
+    }
 }

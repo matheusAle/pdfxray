@@ -310,6 +310,29 @@ mod tests {
     }
 
     #[test]
+    fn an_archive_one_byte_longer_than_its_pin_is_a_size_mismatch() {
+        // The pin describes the archive as built; the server sends it with one trailing byte.
+        let dir = TempDir::new("pdfium-one-byte-long");
+        let fake = good();
+        let mut longer = fake.archive.clone();
+        longer.push(0);
+
+        let err = install(dir.path(), &fake.platform, &FakeDownloader::new(&longer)).expect_err("rejected");
+
+        let n = fake.archive.len();
+        assert_eq!(
+            format!("{err:#}"),
+            format!(
+                "{}: size mismatch: expected {n} bytes, found {}",
+                fake.platform.url,
+                n + 1
+            )
+        );
+        // Smoke: nothing is installed or left staged.
+        assert_eq!(entries_of(dir.path()), Vec::<String>::new());
+    }
+
+    #[test]
     fn library_that_differs_from_its_pin_is_rejected_and_nothing_is_installed() {
         let dir = TempDir::new("pdfium-bad-lib");
         let version = version_file();

@@ -248,6 +248,44 @@ notes = "member of a zip"
     }
 
     #[test]
+    fn a_one_byte_file_or_archive_is_accepted_and_an_empty_one_is_not() {
+        // The plain entry and the zip member both pin 3 bytes; the zip pins 99.
+        let tiny = sample()
+            .replace("size = 3\n", "size = 1\n")
+            .replace("archive_size = 99", "archive_size = 1");
+        let manifest = CorpusManifest::parse(&tiny).expect("one byte is a size");
+        let sizes: Vec<_> = manifest
+            .files
+            .iter()
+            .map(|f| (f.id.as_str(), f.size, f.archive_size))
+            .collect();
+        assert_eq!(sizes, [("plain-one", 1, None), ("zip-member", 1, Some(1))]);
+        // Smoke: zero bytes is refused for the file and for the archive.
+        assert_eq!(
+            error_of(&sample().replace("size = 3\n", "size = 0\n")),
+            "entry `plain-one`: size must be positive"
+        );
+        assert_eq!(
+            error_of(&sample().replace("archive_size = 99", "archive_size = 0")),
+            "entry `zip-member`: archive_size must be positive"
+        );
+    }
+
+    #[test]
+    fn a_sha256_is_exactly_64_lowercase_hex_characters() {
+        let upper = SHA_A.to_uppercase();
+        let with_g = format!("{}g", &SHA_A[..63]);
+        let cases = [SHA_A, &SHA_A[..63], &upper, &with_g, "abc", ""];
+        let verdicts: Vec<_> = cases.iter().map(|s| is_sha256_hex(s)).collect();
+        assert_eq!(verdicts, [true, false, false, false, false, false]);
+        // Smoke: a manifest with a short hex hash is refused by name.
+        assert_eq!(
+            error_of(&sample().replace(SHA_A, "abc")),
+            "entry `plain-one`: sha256 must be 64 lowercase hex characters"
+        );
+    }
+
+    #[test]
     fn rejects_partial_archive_fields_and_unknown_keys() {
         let partial = sample().replace("archive_size = 99\n", "");
         assert!(error_of(&partial).contains("must be set together"));

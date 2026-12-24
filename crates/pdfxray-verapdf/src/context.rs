@@ -284,10 +284,20 @@ mod tests {
             ("root/document[0]", Locator::Document),
             ("root/trailer[0]/Info[0]", Locator::Document),
             ("root/document[0]/OpenActionDestination[0]", Locator::Document),
+            // The `document` segment itself never names an object, even with a reference.
+            ("root/document[0](1 0 obj PDDocument)", Locator::Document),
         ];
         for (context, expected) in cases {
             assert_eq!(parse_context(context), expected, "{context}");
         }
+        // Smoke: a reference one segment below `document` is that object.
+        assert_eq!(
+            parse_context("root/document[0](1 0 obj PDDocument)/metadata[0](8 0 obj PDMetadata)"),
+            Locator::Object {
+                num: 8,
+                generation: 0
+            }
+        );
     }
 
     #[test]

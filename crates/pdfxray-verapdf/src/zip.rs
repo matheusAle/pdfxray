@@ -206,6 +206,22 @@ mod tests {
 
     /// Builds a zip with the given `(name, method, data)` entries.
     fn build_zip(entries: &[(&str, u16, &[u8])], comment: &[u8]) -> Vec<u8> {
+        build_zip_with(entries, comment, &Padding::default())
+    }
+
+    /// Optional bytes every entry carries besides its name and data.
+    #[derive(Default)]
+    struct Padding<'a> {
+        /// Extra field of each local header.
+        local_extra: &'a [u8],
+        /// Extra field of each central directory record.
+        central_extra: &'a [u8],
+        /// File comment of each central directory record.
+        entry_comment: &'a [u8],
+    }
+
+    /// [`build_zip`], with `padding` added to every entry.
+    fn build_zip_with(entries: &[(&str, u16, &[u8])], comment: &[u8], padding: &Padding<'_>) -> Vec<u8> {
         let mut out = Vec::new();
         let mut directory = Vec::new();
         for (name, method, data) in entries {
@@ -227,8 +243,9 @@ mod tests {
             out.extend_from_slice(&le32(stored.len()));
             out.extend_from_slice(&le32(data.len()));
             out.extend_from_slice(&le16(name.len()));
-            out.extend_from_slice(&[0, 0]);
+            out.extend_from_slice(&le16(padding.local_extra.len()));
             out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(padding.local_extra);
             out.extend_from_slice(&stored);
 
             directory.extend_from_slice(&CENTRAL_SIGNATURE.to_le_bytes());
@@ -239,9 +256,13 @@ mod tests {
             directory.extend_from_slice(&le32(stored.len()));
             directory.extend_from_slice(&le32(data.len()));
             directory.extend_from_slice(&le16(name.len()));
-            directory.extend_from_slice(&[0; 12]);
+            directory.extend_from_slice(&le16(padding.central_extra.len()));
+            directory.extend_from_slice(&le16(padding.entry_comment.len()));
+            directory.extend_from_slice(&[0; 8]);
             directory.extend_from_slice(&offset);
             directory.extend_from_slice(name.as_bytes());
+            directory.extend_from_slice(padding.central_extra);
+            directory.extend_from_slice(padding.entry_comment);
         }
         let dir_offset = le32(out.len());
         out.extend_from_slice(&directory);
@@ -260,6 +281,16 @@ mod tests {
         let mut out = Vec::new();
         extract_entry(&mut Cursor::new(zip), name, max, &mut out)?;
         Ok(out)
+    }
+
+    /// [`extract`] with the error as its message, so whole outcomes compare with `assert_eq!`.
+    fn outcome(zip: Vec<u8>, name: &str, max: u64) -> Result<Vec<u8>, String> {
+        extract(zip, name, max).map_err(|e| e.to_string())
+    }
+
+    /// Byte offset of the end of central directory record of an archive without a comment.
+    fn eocd_of(zip: &[u8]) -> usize {
+        zip.len() - 22
     }
 
     #[test]
@@ -302,6 +333,128 @@ mod tests {
             extract(corrupt, "x.bin", 1 << 20),
             Err(ZipError::CrcMismatch(_))
         ));
+    }
+
+    #[test]
+    fn an_entry_exactly_at_the_size_limit_is_extracted() {
+        // One stored entry of 4096 bytes; the limit is its exact size.
+        let payload = vec![7u8; 4096];
+        let zip = build_zip(&[("x.bin", 0, &payload)], b"");
+        assert_eq!(outcome(zip.clone(), "x.bin", 4096), Ok(payload));
+        // Smoke: one byte less is over the limit.
+        assert_eq!(
+            outcome(zip, "x.bin", 4095),
+            Err("entry `x.bin` is larger than the allowed 4095 bytes".to_owned())
+        );
+    }
+
+    #[test]
+    fn extra_fields_and_entry_comments_are_skipped() {
+        // Two entries, each with a 9-byte extended-timestamp extra field (`UT`, 5 data bytes) in
+        // both headers and a 10-byte file comment in the central directory, as Info-ZIP writes.
+        let payload = b"installer bytes ".repeat(50);
+        let timestamp = [0x55, 0x54, 5, 0, 1, 0x10, 0x20, 0x30, 0x40];
+        let zip = build_zip_with(
+            &[("first.txt", 0, b"one"), ("second.bin", 8, &payload)],
+            b"",
+            &Padding {
+                local_extra: &timestamp,
+                central_extra: &timestamp,
+                entry_comment: b"entry note",
+            },
+        );
+        assert_eq!(
+            (
+                outcome(zip.clone(), "first.txt", 1 << 20),
+                outcome(zip.clone(), "second.bin", 1 << 20)
+            ),
+            (Ok(b"one".to_vec()), Ok(payload))
+        );
+        // Smoke: walking past both padded records still ends at "no such entry".
+        assert_eq!(
+            outcome(zip, "third.txt", 1 << 20),
+            Err("archive has no entry `third.txt`".to_owned())
+        );
+    }
+
+    #[test]
+    fn long_entry_names_use_both_length_bytes() {
+        // A 300-byte name: its length (0x012C) needs the high byte of the 16-bit field.
+        let name = format!("dir/{}", "n".repeat(296));
+        let zip = build_zip(&[(&name, 0, b"deep")], b"");
+        assert_eq!(outcome(zip.clone(), &name, 1 << 20), Ok(b"deep".to_vec()));
+        // Smoke: the same name one byte shorter is another entry.
+        let short = &name[..299];
+        assert_eq!(
+            outcome(zip, short, 1 << 20),
+            Err(format!("archive has no entry `{short}`"))
+        );
+    }
+
+    #[test]
+    fn the_end_record_is_found_at_both_edges_of_its_search_window() {
+        // An archive with no entries is the 22-byte end record alone, at offset 0.
+        let empty = build_zip(&[], b"");
+        // One stored 3-byte entry and a 65 535-byte comment (the maximum): the end record is the
+        // first byte of the window searched from the end of the file.
+        let commented = build_zip(&[("a.txt", 0, b"abc")], &vec![b'c'; 65_535]);
+        assert_eq!(
+            (
+                empty.len(),
+                outcome(empty, "a.txt", 1 << 20),
+                outcome(commented, "a.txt", 1 << 20)
+            ),
+            (
+                22,
+                Err("archive has no entry `a.txt`".to_owned()),
+                Ok(b"abc".to_vec())
+            )
+        );
+        // Smoke: one byte less than an end record is too short to be an archive.
+        assert_eq!(
+            outcome(vec![0u8; 21], "a.txt", 1 << 20),
+            Err("invalid archive: too short".to_owned())
+        );
+    }
+
+    #[test]
+    fn each_zip64_marker_alone_rejects_the_archive() {
+        // One stored entry; the end record holds the entry count at +10, the directory size at
+        // +12 and the directory offset at +16. Each case sets one of them to its zip64 marker.
+        let zip = build_zip(&[("x.bin", 0, b"data")], b"");
+        let eocd = eocd_of(&zip);
+        let marked = |at: usize, width: usize| {
+            let mut bytes = zip.clone();
+            bytes[eocd + at..eocd + at + width].fill(0xFF);
+            outcome(bytes, "x.bin", 1 << 20)
+        };
+        let zip64 = Err("invalid archive: zip64 archives are not supported".to_owned());
+        assert_eq!(
+            [marked(10, 2), marked(12, 4), marked(16, 4)],
+            [zip64.clone(), zip64.clone(), zip64]
+        );
+        // Smoke: the unmarked archive extracts.
+        assert_eq!(outcome(zip, "x.bin", 1 << 20), Ok(b"data".to_vec()));
+    }
+
+    #[test]
+    fn a_central_directory_ending_at_the_end_of_the_file_is_in_bounds() {
+        // One stored entry. The directory size at end record +12 is widened so the directory
+        // runs exactly to the last byte of the file (over the end record itself).
+        let zip = build_zip(&[("x.bin", 0, b"data")], b"");
+        let eocd = eocd_of(&zip);
+        let dir_offset = usize::try_from(u32_at(&zip, eocd + 16)).expect("fits usize");
+        let with_dir_size = |size: usize| {
+            let mut bytes = zip.clone();
+            bytes[eocd + 12..eocd + 16].copy_from_slice(&le32(size));
+            outcome(bytes, "x.bin", 1 << 20)
+        };
+        assert_eq!(with_dir_size(zip.len() - dir_offset), Ok(b"data".to_vec()));
+        // Smoke: one byte further is past the end of the file.
+        assert_eq!(
+            with_dir_size(zip.len() - dir_offset + 1),
+            Err("invalid archive: central directory out of bounds".to_owned())
+        );
     }
 
     #[test]
