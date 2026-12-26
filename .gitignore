@@ -29,3 +29,6 @@ node_modules/
 # coderefinery --per-test builds into a target/ under each crate it measures
 /crates/*/target/
 /xtask/target/
+
+# Pen design files: local working files, not tracked (exports in design/exports are)
+*.pen
