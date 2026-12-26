@@ -48,7 +48,7 @@
       <a href="#download">Install</a>
     </nav>
     <div class="nav-actions">
-      <a class="gh" href="https://github.com/matheusAle/pdfxray" aria-label="pdfxray on GitHub" title="pdfxray on GitHub"><svg class="ico" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a>
+      <a class="gh" href="https://github.com/pdfxray/pdfxray" aria-label="pdfxray on GitHub" title="pdfxray on GitHub"><svg class="ico" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a>
       <a class="btn btn-primary btn-sm" href="https://dl.pdfxray.app/latest/pdfxray-macos.dmg" data-dl><svg class="ico" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 1.5v8.2m0 0L4.6 6.3M8 9.7l3.4-3.4M2.5 11.5v1.2c0 .7.6 1.3 1.3 1.3h8.4c.7 0 1.3-.6 1.3-1.3v-1.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Download</span></a>
     </div>
   </header>
@@ -172,7 +172,7 @@
             <p class="dl-meta">v0.9.1 · macOS 11+ · Apple Silicon · 19 MB · notarized</p>
             <div class="skill">
               <p id="skill-l">Or teach your coding agent to use it:</p>
-              <div class="cmd"><code aria-labelledby="skill-l"><span class="p" aria-hidden="true">$</span> npx skills add matheusAle/pdfxray</code><button class="copy-btn" type="button" data-copy="npx skills add matheusAle/pdfxray" aria-label="Copy the install command"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 3.5v-.4c0-.9-.7-1.6-1.6-1.6H4.1c-.9 0-1.6.7-1.6 1.6v4.8c0 .9.7 1.6 1.6 1.6h.4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg></button></div>
+              <div class="cmd"><code aria-labelledby="skill-l"><span class="p" aria-hidden="true">$</span> npx skills add pdfxray/pdfxray</code><button class="copy-btn" type="button" data-copy="npx skills add pdfxray/pdfxray" aria-label="Copy the install command"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 3.5v-.4c0-.9-.7-1.6-1.6-1.6H4.1c-.9 0-1.6.7-1.6 1.6v4.8c0 .9.7 1.6 1.6 1.6h.4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg></button></div>
             </div>
           </div>
           <div class="hcopy c-a m">
@@ -654,7 +654,7 @@
         <p data-os-only="mac">Put it on your PATH:</p>
 <pre class="snippet" data-os-only="mac"><code><span class="p">$</span> ln -s /Applications/pdfxray.app/Contents/MacOS/pdfxray /usr/local/bin/pdfxray
 <span class="p">$</span> pdfxray info file.pdf --pretty</code></pre>
-        <p class="fine" data-os-only="mac">Only need the CLI? A zip with the bare binary is on <a href="https://github.com/matheusAle/pdfxray/releases">GitHub releases</a>.</p>
+        <p class="fine" data-os-only="mac">Only need the CLI? A zip with the bare binary is on <a href="https://github.com/pdfxray/pdfxray/releases">GitHub releases</a>.</p>
         <p data-os-only="linux" hidden>On Linux the archive puts it in <code>~/.local/bin</code>:</p>
 <pre class="snippet" data-os-only="linux" hidden><code><span class="p">$</span> pdfxray info file.pdf --pretty</code></pre>
         <p class="fine" data-os-only="linux" hidden>Only need the CLI? It runs on servers and in containers with glibc 2.35+ too: take <code>bin/pdfxray</code> from the archive.</p>
@@ -687,7 +687,7 @@
           </ul>
           <div class="skill-card reveal">
             <p class="sk-h" id="skill-card-l">The pdfxray skill</p>
-            <div class="cmd"><code aria-labelledby="skill-card-l"><span class="p" aria-hidden="true">$</span> npx skills add matheusAle/pdfxray</code><button class="copy-btn" type="button" data-copy="npx skills add matheusAle/pdfxray" aria-label="Copy the install command"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 3.5v-.4c0-.9-.7-1.6-1.6-1.6H4.1c-.9 0-1.6.7-1.6 1.6v4.8c0 .9.7 1.6 1.6 1.6h.4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg></button></div>
+            <div class="cmd"><code aria-labelledby="skill-card-l"><span class="p" aria-hidden="true">$</span> npx skills add pdfxray/pdfxray</code><button class="copy-btn" type="button" data-copy="npx skills add pdfxray/pdfxray" aria-label="Copy the install command"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M10.5 3.5v-.4c0-.9-.7-1.6-1.6-1.6H4.1c-.9 0-1.6.7-1.6 1.6v4.8c0 .9.7 1.6 1.6 1.6h.4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg></button></div>
             <p>Teaches your agent every command, its flags and node ids, and the recipes: why a screen reader skips something, look at a page, prove a fix with a diff. If pdfxray isn&rsquo;t installed, it says how to get it.</p>
           </div>
         </div>
@@ -704,7 +704,7 @@
         <p data-os-only="linux" hidden>The command line and the app in one archive. Unpack it into <code>~/.local</code> and pdfxray is in your app menu, and under Open With for PDFs.</p>
         <div class="cta">
           <a class="btn btn-primary btn-lg" href="https://dl.pdfxray.app/latest/pdfxray-macos.dmg" data-dl><svg class="ico" viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 1.5v8.2m0 0L4.6 6.3M8 9.7l3.4-3.4M2.5 11.5v1.2c0 .7.6 1.3 1.3 1.3h8.4c.7 0 1.3-.6 1.3-1.3v-1.2" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span data-os-only="mac">Download for macOS</span><span data-os-only="linux" hidden>Download for Linux</span></a>
-          <a class="btn btn-ghost btn-lg" href="https://github.com/matheusAle/pdfxray"><svg class="ico" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>View on GitHub</a>
+          <a class="btn btn-ghost btn-lg" href="https://github.com/pdfxray/pdfxray"><svg class="ico" viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>View on GitHub</a>
         </div>
         <p class="dl-meta" data-os-only="mac">v0.9.1 · macOS 11+ · Apple Silicon · 19 MB · notarized</p>
         <p class="dl-meta" data-os-only="linux" hidden>Linux · <span data-arch>x86_64</span> · glibc 2.35+ · tar.gz</p>
@@ -736,8 +736,8 @@
           <li><b>3</b>Open a PDF</li>
         </ol>
 <pre class="snippet" data-os-only="linux" hidden><code><span class="p">$</span> tar -xzf pdfxray-linux-<span data-arch>x86_64</span>.tar.gz -C ~/.local --strip-components=1</code></pre>
-        <p class="fine" data-os-only="mac">Updates arrive by themselves: pdfxray checks daily, or use “Check for Updates…” in the app menu. Prefer to build it? <code>cargo run -p pdfxray-app -- file.pdf</code>, see the <a href="https://github.com/matheusAle/pdfxray#readme">README</a> and the <a href="https://github.com/matheusAle/pdfxray/blob/main/docs/user-guide.md">user guide</a>.</p>
-        <p class="fine" data-os-only="linux" hidden>There are no automatic updates on Linux: unpack the newest archive the same way. <code>~/.local/bin</code> must be on your PATH. See <a href="https://github.com/matheusAle/pdfxray/blob/main/docs/user-guide.md#using-pdfxray-on-linux">Using pdfxray on Linux</a>.</p>
+        <p class="fine" data-os-only="mac">Updates arrive by themselves: pdfxray checks daily, or use “Check for Updates…” in the app menu. Prefer to build it? <code>cargo run -p pdfxray-app -- file.pdf</code>, see the <a href="https://github.com/pdfxray/pdfxray#readme">README</a> and the <a href="https://github.com/pdfxray/pdfxray/blob/main/docs/user-guide.md">user guide</a>.</p>
+        <p class="fine" data-os-only="linux" hidden>There are no automatic updates on Linux: unpack the newest archive the same way. <code>~/.local/bin</code> must be on your PATH. See <a href="https://github.com/pdfxray/pdfxray/blob/main/docs/user-guide.md#using-pdfxray-on-linux">Using pdfxray on Linux</a>.</p>
         <p class="fine">Not in v1: decrypting encrypted files (their structure is still shown) and the annotation, form and outline panels, which are planned for v1.1.</p>
       </div>
     </section>
@@ -746,7 +746,7 @@
   <footer class="foot">
     <span class="brand small"><img class="brand-mark" src="img/brand/mark-small-56.png?v=11" alt="" width="22" height="22"><span class="brand-pdf">pdf</span><span class="brand-x">xray</span></span>
     <span>Built from ISO 32000-2 and PDF/UA. MIT licence.</span>
-    <span class="foot-links"><a href="https://dl.pdfxray.app/latest/pdfxray-macos.dmg" data-dl><span data-os-only="mac">Download for macOS</span><span data-os-only="linux" hidden>Download for Linux</span></a><a href="https://github.com/matheusAle/pdfxray">GitHub</a></span>
+    <span class="foot-links"><a href="https://dl.pdfxray.app/latest/pdfxray-macos.dmg" data-dl><span data-os-only="mac">Download for macOS</span><span data-os-only="linux" hidden>Download for Linux</span></a><a href="https://github.com/pdfxray/pdfxray">GitHub</a></span>
   </footer>
 
   <p class="sr-only" id="live" aria-live="polite"></p>

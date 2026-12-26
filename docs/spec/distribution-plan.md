@@ -44,7 +44,8 @@ dl.pdfxray.app/
 
 ### GitHub
 
-4. Repository: `github.com/matheusAle/pdfxray`, created private on 2026-10-31. Public gives
+4. Repository: `github.com/pdfxray/pdfxray` (created private as `matheusAle/pdfxray` on
+   2026-10-31, moved to the `pdfxray` organisation on 2026-12-25). Public gives
    free GitHub-hosted runner minutes (private repositories pay for them) and makes the site's
    README and user-guide links work for visitors.
 

@@ -136,7 +136,7 @@ mod tests {
             ed_signature: "c2ln+/==",
             published: 1_793_448_000,
             notes: "<ul>\n<li>A &amp; B</li>\n</ul>\n",
-            history: "https://github.com/matheusAle/pdfxray/blob/main/CHANGELOG.md",
+            history: "https://github.com/pdfxray/pdfxray/blob/main/CHANGELOG.md",
         };
         assert_eq!(
             render(&item),
@@ -153,7 +153,7 @@ mod tests {
 <li>A &amp; B</li>
 </ul>
 ]]></description>
-      <sparkle:fullReleaseNotesLink>https://github.com/matheusAle/pdfxray/blob/main/CHANGELOG.md</sparkle:fullReleaseNotesLink>
+      <sparkle:fullReleaseNotesLink>https://github.com/pdfxray/pdfxray/blob/main/CHANGELOG.md</sparkle:fullReleaseNotesLink>
       <sparkle:version>0.2.999</sparkle:version>
       <sparkle:shortVersionString>0.2.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>11.0</sparkle:minimumSystemVersion>

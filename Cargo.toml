@@ -10,7 +10,7 @@ version = "0.9.2"
 edition = "2024"
 rust-version = "1.99"
 license = "MIT"
-repository = "https://github.com/matheusAle/pdfxray"
+repository = "https://github.com/pdfxray/pdfxray"
 authors = ["pdfxray contributors"]
 
 [workspace.dependencies]

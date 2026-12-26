@@ -43,7 +43,7 @@ The DMG is notarized and the app updates itself, and the CLI inside it with it.
 
 ## 2. macOS: the CLI alone
 
-Every release on `https://github.com/matheusAle/pdfxray/releases` has
+Every release on `https://github.com/pdfxray/pdfxray/releases` has
 `pdfxray-<version>-macos-aarch64.zip`. Inside, `pdfxray-<version>-macos-aarch64/pdfxray` is the
 bare command-line binary, next to `pdfxray.app`, `README.md`, `LICENSE` and `THIRD-PARTY.txt`.
 The same zip is at `https://dl.pdfxray.app/releases/<version>/pdfxray-<version>-macos-aarch64.zip`.
@@ -95,7 +95,7 @@ in containers with glibc 2.35 or later (not on musl systems such as Alpine).
 With Rust (the repository pins its toolchain in `rust-toolchain.toml`):
 
 ```sh
-cargo install --locked --git https://github.com/matheusAle/pdfxray pdfxray-cli
+cargo install --locked --git https://github.com/pdfxray/pdfxray pdfxray-cli
 ```
 
 This builds the `pdfxray` binary from the latest source on `main` and puts it in

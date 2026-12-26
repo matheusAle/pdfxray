@@ -58406,7 +58406,7 @@
                                   "fontFamily": "$font-mono",
                                   "fontSize": 13,
                                   "fontWeight": "normal",
-                                  "content": "npx skills add matheusAle/pdfxray"
+                                  "content": "npx skills add pdfxray/pdfxray"
                                 },
                                 {
                                   "type": "frame",
@@ -61822,7 +61822,7 @@
                                   "fontFamily": "$font-mono",
                                   "fontSize": 13,
                                   "fontWeight": "normal",
-                                  "content": "npx skills add matheusAle/pdfxray"
+                                  "content": "npx skills add pdfxray/pdfxray"
                                 },
                                 {
                                   "type": "frame",
@@ -71746,7 +71746,7 @@
                                   "fontFamily": "$font-mono",
                                   "fontSize": 11,
                                   "fontWeight": "normal",
-                                  "content": "npx skills add matheusAle/pdfxray"
+                                  "content": "npx skills add pdfxray/pdfxray"
                                 },
                                 {
                                   "type": "frame",
@@ -89503,7 +89503,7 @@
                                           "fontFamily": "$font-mono",
                                           "fontSize": 13,
                                           "fontWeight": "normal",
-                                          "content": "npx skills add matheusAle/pdfxray"
+                                          "content": "npx skills add pdfxray/pdfxray"
                                         },
                                         {
                                           "type": "frame",
@@ -89612,7 +89612,7 @@
                   "fontSize": 13,
                   "fontWeight": "normal",
                   "lineHeight": 1.5,
-                  "content": "• Agents is a new section between CLI and Download, linked from the nav as “Agents”. The session is a static, readable list (no auto-play), and the steps reveal one by one on scroll. Every value comes from the drop-alt fixture pair, with the files named report.pdf and fixed.pdf. The render thumbnail is the real PNG pdfxray wrote. The skill card and the hero show the same install command, `npx skills add matheusAle/pdfxray` (confirmed: the repo is public and the skill lives at skills/pdfxray), each with a Copy button that announces “Copied”.",
+                  "content": "• Agents is a new section between CLI and Download, linked from the nav as “Agents”. The session is a static, readable list (no auto-play), and the steps reveal one by one on scroll. Every value comes from the drop-alt fixture pair, with the files named report.pdf and fixed.pdf. The render thumbnail is the real PNG pdfxray wrote. The skill card and the hero show the same install command, `npx skills add pdfxray/pdfxray` (confirmed: the repo is public and the skill lives at skills/pdfxray), each with a Copy button that announces “Copied”.",
                   "textGrowth": "fixed-width"
                 },
                 {

@@ -6,6 +6,13 @@ use pdfxray. A release cannot be published without one (see `docs/releasing.md`)
 
 ## [Unreleased]
 
+### Changed
+
+- pdfxray's GitHub repository is now github.com/pdfxray/pdfxray: the About panel, Help ›
+  pdfxray User Guide and the update dialog's *Version History* button go there, and the agent
+  skill installs with `npx skills add pdfxray/pdfxray`. Links to the old address still lead
+  there.
+
 ## [0.9.2] - 2026-12-24
 
 ### Fixed
@@ -186,7 +193,7 @@ use pdfxray. A release cannot be published without one (see `docs/releasing.md`)
   with `--page`, `--scope all|tags|ink`, `--include-unchanged` and a per-page visual score
   with `--visual`. It exits 0 when nothing changed, 1 when something did and 2 on error.
 - **An agent skill** teaches coding agents to inspect PDFs with the `pdfxray` CLI instead of
-  guessing: `npx skills add matheusAle/pdfxray`.
+  guessing: `npx skills add pdfxray/pdfxray`.
 - `pdfxray render` draws the View menu's annotations (`--tags`, `--labels`, `--artifacts`,
   `--nesting`, `--reading-order`) and compares a page with another file (`--against`, with
   `--mode side-by-side|overlay|mask`).
