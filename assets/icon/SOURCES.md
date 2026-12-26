@@ -3,10 +3,11 @@
 The official pdfxray logo, "X-ray document": a page split by a scan line, solid on the left and
 the x-ray glass in the design accent #3DD6F5 on the right, on a dark tile (#1F242C → #08090C,
 corner radius 22.5 %). At 48 px and below it uses a simplified mark: a light page, a solid accent
-half, three thick lines and a white scan line. It is the project's own artwork, drawn in
-`design/pdfxray-revamp.pen` (board "5.0 Brand · Official logo (X-ray document)", export
-`design/exports/15-brand-official-logo.png`), and is MIT-licensed with the rest of the
-repository. Nothing in it is taken from elsewhere.
+half, three thick lines and a white scan line. It is the project's own artwork, drawn in the
+design file `design/pdfxray-revamp.pen` (board "5.0 Brand · Official logo (X-ray document)").
+That file is a local working file and is not in the repository; the record kept here is its
+export, `design/exports/15-brand-official-logo.png`. The artwork is MIT-licensed with the rest
+of the repository. Nothing in it is taken from elsewhere.
 
 Copied unchanged from the design export `design/exports/brand/`:
 

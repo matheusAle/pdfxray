@@ -199,8 +199,10 @@ fonts compiled into the app (`assets/fonts/*-OFL.txt`), on both platforms.
 
 ### The icon
 
-The official logo is drawn in the design file (`design/pdfxray-revamp.pen`, sheet
-`design/exports/15-brand-official-logo.png`) and exported finished into `assets/icon/`
+The official logo is drawn in the design file `design/pdfxray-revamp.pen`, a local working file
+that is not in the repository (`*.pen` is ignored). Its sheet,
+`design/exports/15-brand-official-logo.png`, is the tracked record, and the logo is exported
+finished into `assets/icon/`
 (provenance in `assets/icon/SOURCES.md`): `pdfxray.iconset/` (the ten macOS iconset members,
 Big Sur layout), `window-icon-256.png` (the window, Dock and taskbar icon at runtime on every
 platform), `logo-master.png` and `logo-small.png` (the logo inside the app, above and up to
